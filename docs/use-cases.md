@@ -659,7 +659,10 @@ speaks the Agent Frontend Protocol with the host.
   line that says what the keys do. The conversation goes with the screen when it quits.
 - What the person said shows in a box on the right, and what the model
   writes as the Markdown it is: headings, lists, quotes, code, bold,
-  italics, links, and tables with their columns lined up. A code block
+  italics, links, and tables with their columns lined up. A table too
+  wide for the screen keeps its columns, with what a cell holds going on
+  under it, and shows each row as a list where there is no room for
+  columns. A code block
   shows its language and its code alone, so it can be selected and copied
   as it is.
 - A tool call shows with a spinner and its time while it works, and then

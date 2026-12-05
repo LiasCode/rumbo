@@ -120,7 +120,7 @@ func TestATableIsLinedUp(t *testing.T) {
 		}
 	}
 
-	if held := m.held(); len(held) != 4 {
+	if held := m.held(40); len(held) != 4 {
 		t.Fatalf("held = %q", held)
 	}
 
@@ -140,7 +140,76 @@ func TestATableIsLinedUp(t *testing.T) {
 	// One that ends with the text comes out at its end.
 	m.line("| x | y |", 40)
 
-	if ended := m.end(); len(ended) != 1 || plain(ended[0]) != "x │ y" {
+	if ended := m.end(40); len(ended) != 1 || plain(ended[0]) != "x │ y" {
 		t.Fatalf("end = %q", ended)
+	}
+}
+
+// A table too wide for the screen keeps its columns: the widest are
+// narrowed, and what a cell holds goes on under it, inside its column.
+func TestATableTooWideIsWrappedInsideItsColumns(t *testing.T) {
+	text := strings.Join([]string{
+		"| name | what it does |",
+		"|---|---|",
+		"| `wrap` | breaks a text into rows, **at spaces** when it can |",
+		"| `pad` | fills it |",
+	}, "\n")
+
+	var rows []string
+
+	for _, row := range reply(defaultTheme, text, false, 30) {
+		if visibleWidth(row) > 30 {
+			t.Fatalf("a row takes %d columns of 30: %q", visibleWidth(row), plain(row))
+		}
+
+		rows = append(rows, strings.TrimRight(plain(row), " "))
+	}
+
+	want := []string{
+		"name │ what it does",
+		"─────┼────────────────────────",
+		"wrap │ breaks a text into",
+		"     │ rows, at spaces when it",
+		"     │ can",
+		"─────┼────────────────────────",
+		"pad  │ fills it",
+	}
+
+	if strings.Join(rows, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("table:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+	}
+
+	// With no room for columns that can be read, a row is a list.
+	rows = nil
+
+	for _, row := range reply(defaultTheme, text, false, 12) {
+		rows = append(rows, plain(row))
+	}
+
+	if got := strings.Join(rows[len(rows)-4:], "|"); got != "name: pad|what it|does: fills|it" || rows[0] != "name: wrap" {
+		t.Fatalf("list:\n%s", strings.Join(rows, "\n"))
+	}
+}
+
+// A bar after a backslash is part of its cell, and an emoji takes the two
+// columns the terminal gives it, so the columns stay where they are.
+func TestATableKeepsItsColumnsWithBarsAndEmoji(t *testing.T) {
+	text := "| state | note |\n|---|---|\n| ✅ on | `a \\| b` |\n| off | c |"
+
+	var rows []string
+
+	for _, row := range reply(defaultTheme, text, false, 40) {
+		rows = append(rows, strings.TrimRight(plain(row), " "))
+	}
+
+	want := []string{
+		"state │ note",
+		"──────┼──────",
+		"✅ on │ a | b",
+		"off   │ c",
+	}
+
+	if strings.Join(rows, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("table:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
 	}
 }

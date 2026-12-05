@@ -10,6 +10,7 @@ func TestTheWidthOfTextIsWhatItShows(t *testing.T) {
 		"plain":                         5,
 		styleBold + "bold" + styleReset: 4,
 		"日本":                            4,
+		"✅ ⏳ ❌ 🚀":                       11,
 		"é":                            1,
 		escape + "7saved":               5,
 	} {

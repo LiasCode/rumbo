@@ -5,6 +5,19 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+### Fixes
+
+- The terminal UI keeps a table that is too wide for the screen readable.
+  Its rows used to break wherever the screen ended, which took the columns
+  apart. Now the widest columns are narrowed until the table fits, what a
+  cell holds goes on under it inside its column, and a rule tells the rows
+  apart. Where there is no room for columns that can be read, each row
+  shows as a list of its cells, each after the header of its column.
+- In a table of the terminal UI, an emoji such as ✅ or ⏳ takes the two
+  columns the terminal gives it, so the rows that hold one no longer stand
+  a column to the right of the others, and a bar written after a
+  backslash, `\|`, is part of its cell and no longer starts a column.
+
 ## 0.13.1 (2026-11-27)
 
 ### Fixes

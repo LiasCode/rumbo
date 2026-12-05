@@ -54,7 +54,7 @@ func (m *markdown) line(text string, width int) []string {
 	}
 
 	if len(m.table) > 0 {
-		shown = m.theme.table(m.table)
+		shown = m.theme.table(m.table, width)
 		m.table = nil
 	}
 
@@ -72,23 +72,23 @@ func (m *markdown) line(text string, width int) []string {
 // peek shows the line still being written, without taking it.
 func (m *markdown) peek(text string, width int) []string {
 	if m.fence == "" && isTableRow(text) {
-		return m.theme.table(append(m.table, cellsOfRow(text)))
+		return m.theme.table(append(m.table, cellsOfRow(text)), width)
 	}
 
-	shown := m.theme.table(m.table)
+	shown := m.theme.table(m.table, width)
 
 	return append(shown, m.render(text, width, false))
 }
 
 // held is what is kept back to be shown later: a table not ended yet.
-func (m *markdown) held() []string {
-	return m.theme.table(m.table)
+func (m *markdown) held(width int) []string {
+	return m.theme.table(m.table, width)
 }
 
 // end shows what was kept back, as a text ends, and starts again outside
 // any block.
-func (m *markdown) end() []string {
-	shown := m.theme.table(m.table)
+func (m *markdown) end(width int) []string {
+	shown := m.theme.table(m.table, width)
 	m.table, m.fence = nil, ""
 
 	return shown
@@ -155,22 +155,31 @@ func isTableRow(text string) bool {
 	return strings.HasPrefix(trimmed, "|") && strings.Count(trimmed, "|") >= 2
 }
 
+// escapedBar stands for a bar written after a backslash while a row is
+// split: a rune no text holds.
+const escapedBar = "\x00"
+
 // cellsOfRow splits a table's row into its cells, without the bars at its
-// edges.
+// edges. A bar after a backslash is part of its cell, in code too.
 func cellsOfRow(text string) []string {
-	trimmed := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(text), "|"), "|")
+	kept := strings.ReplaceAll(strings.TrimSpace(text), `\|`, escapedBar)
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(kept, "|"), "|")
 	cells := strings.Split(trimmed, "|")
 
 	for index, cell := range cells {
-		cells[index] = strings.TrimSpace(cell)
+		cells[index] = strings.ReplaceAll(strings.TrimSpace(cell), escapedBar, "|")
 	}
 
 	return cells
 }
 
 // table lines up the columns of a table, with its header in bold and the
-// row under the header drawn as a rule.
-func (t theme) table(rows [][]string) []string {
+// row under the header drawn as a rule. One too wide for width has its
+// widest columns narrowed until it fits, and what a cell no longer holds in
+// one line goes on in the lines under it, inside its column; its rows are
+// then told apart by a rule between them. Where the columns would be too
+// narrow to read, each row shows as a list of its cells instead.
+func (t theme) table(rows [][]string, width int) []string {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -196,39 +205,149 @@ func (t theme) table(rows [][]string) []string {
 		}
 	}
 
-	shown := make([]string, len(rows))
+	headed := len(rows) > 1 && isRule(rows[1])
 
-	for index, row := range rows {
-		cells := make([]string, len(widths))
+	// Between two columns there is a bar with a space on each side.
+	widths, fits := fitted(widths, width-3*(len(widths)-1))
+
+	if !fits {
+		return rowsAsLists(styled, headed)
+	}
+
+	// Each row is the lines its cells take, column by column.
+	lines := make([][][]string, len(rows))
+	tall := false
+
+	for index := range rows {
+		lines[index] = make([][]string, len(widths))
 
 		for column, width := range widths {
-			switch {
-			case isRule(row):
-				cells[column] = strings.Repeat("─", width)
-			case column < len(styled[index]):
-				cells[column] = pad(styled[index][column], width)
-			default:
-				cells[column] = strings.Repeat(" ", width)
+			if column < len(styled[index]) {
+				lines[index][column] = wrap(styled[index][column], width)
 			}
 
-			if index == 0 && len(rows) > 1 && isRule(rows[1]) {
-				cells[column] = styleBold + cells[column] + styleWeightOff
-			}
+			tall = tall || len(lines[index][column]) > 1
 		}
+	}
 
-		separator := styleDim + " │ " + styleReset
+	rule := make([]string, len(widths))
 
+	for column, width := range widths {
+		rule[column] = strings.Repeat("─", width)
+	}
+
+	ruled := styleDim + strings.Join(rule, "─┼─") + styleReset
+	separator := styleDim + " │ " + styleReset
+
+	var shown []string
+
+	for index, row := range rows {
 		if isRule(row) {
-			separator = styleDim + "─┼─"
-			shown[index] = styleDim + strings.Join(cells, separator) + styleReset
+			shown = append(shown, ruled)
 
 			continue
 		}
 
-		shown[index] = strings.Join(cells, separator)
+		// The header has its own rule under it, and the last row needs none.
+		if tall && index > 0 && !isRule(rows[index-1]) {
+			shown = append(shown, ruled)
+		}
+
+		height := 1
+
+		for _, cell := range lines[index] {
+			height = max(height, len(cell))
+		}
+
+		for line := 0; line < height; line++ {
+			cells := make([]string, len(widths))
+
+			for column, width := range widths {
+				text := ""
+
+				if line < len(lines[index][column]) {
+					// A style still open ends with the text, short of the
+					// spaces that fill the column.
+					text = lines[index][column][line] + styleReset
+				}
+
+				cells[column] = pad(text, width)
+
+				if index == 0 && headed {
+					cells[column] = styleBold + cells[column] + styleWeightOff
+				}
+			}
+
+			shown = append(shown, strings.Join(cells, separator))
+		}
 	}
 
 	return shown
+}
+
+// rowsAsLists shows a table without columns: each row as its cells one under
+// the other, each after the header of its column, and an empty line
+// between two rows.
+func rowsAsLists(styled [][]string, headed bool) []string {
+	var shown []string
+
+	body := styled
+
+	if headed {
+		body = styled[2:]
+	}
+
+	for index, row := range body {
+		if index > 0 {
+			shown = append(shown, "")
+		}
+
+		for column, cell := range row {
+			if headed && column < len(styled[0]) {
+				cell = styleBold + styled[0][column] + styleReset + styleDim + ": " + styleReset + cell
+			}
+
+			shown = append(shown, cell)
+		}
+	}
+
+	return shown
+}
+
+// narrowest is the least a column is narrowed to: under it, words break so
+// often that a cell is hard to read.
+const narrowest = 8
+
+// fitted narrows the widest columns, to the same width, until they take no
+// more than room together, and reports whether they do.
+func fitted(widths []int, room int) ([]int, bool) {
+	limit := 0
+
+	for _, width := range widths {
+		limit = max(limit, width)
+	}
+
+	for ; limit > narrowest; limit-- {
+		total := 0
+
+		for _, width := range widths {
+			total += min(width, limit)
+		}
+
+		if total <= room {
+			break
+		}
+	}
+
+	fit := make([]int, len(widths))
+	total := 0
+
+	for column, width := range widths {
+		fit[column] = min(width, limit)
+		total += fit[column]
+	}
+
+	return fit, total <= room
 }
 
 // isRule reports whether a table's row is the one under its header.

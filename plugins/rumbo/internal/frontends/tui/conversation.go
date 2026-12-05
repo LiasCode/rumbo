@@ -536,12 +536,12 @@ func reply(t theme, text string, open bool, width int) []string {
 	case open && partial != "":
 		rows = append(rows, shown.peek(partial, width)...)
 	case open:
-		rows = append(rows, shown.held()...)
+		rows = append(rows, shown.held(width)...)
 	case partial != "":
 		rows = append(rows, shown.line(partial, width)...)
-		rows = append(rows, shown.end()...)
+		rows = append(rows, shown.end(width)...)
 	default:
-		rows = append(rows, shown.end()...)
+		rows = append(rows, shown.end(width)...)
 	}
 
 	var wrapped []string
