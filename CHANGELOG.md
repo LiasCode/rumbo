@@ -5,6 +5,8 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+## 0.13.2 (2026-12-05)
+
 ### Fixes
 
 - The terminal UI keeps a table that is too wide for the screen readable.
