@@ -5,6 +5,8 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+## 0.14.0 (2026-12-10)
+
 ### Features
 
 - The terminal UI underlines the web addresses in messages, yours, the
