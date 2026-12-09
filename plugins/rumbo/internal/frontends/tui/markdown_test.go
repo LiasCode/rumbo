@@ -20,7 +20,16 @@ func TestSpansInALineAreStyled(t *testing.T) {
 		{"a **bold** word", "a " + styleBold + "bold" + styleWeightOff + " word", "a bold word"},
 		{"an *italic* and _another_", "an " + styleItalic + "italic" + styleItalicOff + " and " + styleItalic + "another" + styleItalicOff, "an italic and another"},
 		{"**`code` in bold**", styleBold + defaultTheme.code + "code" + styleColorOff + " in bold" + styleWeightOff, "code in bold"},
-		{"see [the docs](https://x.dev)", "see " + styleUnderline + "the docs" + styleUnderlineOff + styleDim + " (https://x.dev)" + styleWeightOff, "see the docs (https://x.dev)"},
+		{"see [the docs](https://x.dev)", "see " + hyperlink("https://x.dev", "the docs") + styleDim + " (" + hyperlink("https://x.dev", "https://x.dev") + ")" + styleWeightOff, "see the docs (https://x.dev)"},
+		{"[the guide](docs/guide.md)", styleUnderline + "the guide" + styleUnderlineOff + styleDim + " (docs/guide.md)" + styleWeightOff, "the guide (docs/guide.md)"},
+		{"[see https://a.dev](https://b.dev)", hyperlink("https://b.dev", "see https://a.dev") + styleDim + " (" + hyperlink("https://b.dev", "https://b.dev") + ")" + styleWeightOff, "see https://a.dev (https://b.dev)"},
+
+		// A web address is a link, and the marks in it are part of it.
+		{"open https://x.dev/a_b_c/*d*/e.", "open " + hyperlink("https://x.dev/a_b_c/*d*/e", "https://x.dev/a_b_c/*d*/e") + ".", "open https://x.dev/a_b_c/*d*/e."},
+		{"(at https://x.dev/wiki/Go_(language))", "(at " + hyperlink("https://x.dev/wiki/Go_(language)", "https://x.dev/wiki/Go_(language)") + ")", "(at https://x.dev/wiki/Go_(language))"},
+		{"run `curl https://x.dev`", "run " + defaultTheme.code + "curl " + hyperlink("https://x.dev", "https://x.dev") + styleColorOff, "run curl https://x.dev"},
+		{"**https://x.dev**", styleBold + hyperlink("https://x.dev", "https://x.dev") + styleWeightOff, "https://x.dev"},
+		{"nothttps://x.dev", "nothttps://x.dev", "nothttps://x.dev"},
 
 		// Marks nothing closes, or that are part of a word or of code, stay.
 		{"snake_case_name", "snake_case_name", "snake_case_name"},

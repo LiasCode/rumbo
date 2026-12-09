@@ -318,6 +318,7 @@ func (a *app) help(args []string) string {
 	out.WriteString("Each session is a rumbo of its own. With the sessions shown (Ctrl-B), Tab on an empty line goes to them, where j, k, gg, and G choose, Enter shows one, starting its rumbo, and d deletes one, once you agree; Ctrl-N starts a new one. The runs of the sessions you leave go on.\n")
 	out.WriteString("Ctrl-Alt-B shows the session beside the conversation, as /status does, and Ctrl-G what changed in the folder, as /changes does.\n")
 	out.WriteString("A click on the model under the composer chooses the model and the options, as /model does. PgUp and PgDn, or the mouse's wheel, scroll the conversation.\n")
+	out.WriteString("A web address in a message is underlined: a click on it opens it in the browser, or copies it where no browser opens, as over ssh.\n")
 	out.WriteString("Dragging the mouse over the conversation or the panel selects its text, which is copied as you let go; with Shift, the terminal selects as it does elsewhere.\n")
 	out.WriteString("Anything that is not a command is a task.")
 

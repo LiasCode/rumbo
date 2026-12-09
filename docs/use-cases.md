@@ -665,6 +665,13 @@ speaks the Agent Frontend Protocol with the host.
   columns. A code block
   shows its language and its code alone, so it can be selected and copied
   as it is.
+- A web address in a message, the person's, the model's, code included,
+  or what a command or a function says, is underlined, and is a link: a
+  click on it opens it in the browser, the whole address wherever the
+  screen broke it, and where no browser opens, as over ssh or outside a
+  graphical session, copies it instead and says so. A link of Markdown
+  takes its label there too. Each is an OSC 8 hyperlink as well, which a
+  terminal that takes them opens on its own computer, as it opens any.
 - A tool call shows with a spinner and its time while it works, and then
   as a block that says how it went: an edit with the lines it changed, a
   command with the start of what it printed, or, when it failed, with its
@@ -812,8 +819,8 @@ speaks the Agent Frontend Protocol with the host.
   stays; a secret answer shows as dots and is kept nowhere, not even in
   the history. The conversation stays in view while it waits, so what the
   function said, such as the address a sign-in opens in the browser, can
-  be scrolled with PgUp and PgDn and copied, with the mouse or with
-  Shift-Tab and c, when no browser opens. The question is told in the
+  be scrolled with PgUp and PgDn and clicked, or copied with the mouse or
+  with Shift-Tab and c, when no browser opens. The question is told in the
   conversation once it is over, followed by the answer.
 - An extension's functions are called after its name, such as
   `/extensions notes forget`, offered by the menu there, and talk with the

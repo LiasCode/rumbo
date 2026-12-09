@@ -473,13 +473,13 @@ func (e *entry) draw(t theme, width int) []string {
 		return []string{cut(e.took.summary(t, e.status, e.text, e.ended), width)}
 
 	case entryTyped:
-		return wrapAll(styleDim+"› "+styleReset+styleBold+e.text+styleReset, width)
+		return wrapAll(styleDim+"› "+styleReset+styleBold+linkify(e.text)+styleReset, width)
 
 	case entryLog:
-		return wrapAll(e.label+" "+t.warning+e.text+styleReset, width)
+		return wrapAll(e.label+" "+t.warning+linkify(e.text)+styleReset, width)
 
 	case entrySaid:
-		return wrapAll(e.label+" "+e.text+styleReset, width)
+		return wrapAll(e.label+" "+linkify(e.text)+styleReset, width)
 	}
 
 	// An answer: its label on a row of its own, and what it says under it.
@@ -490,10 +490,10 @@ func (e *entry) draw(t theme, width int) []string {
 	}
 
 	if e.label == "" {
-		return wrapAll(style+e.text+styleReset, width)
+		return wrapAll(style+linkify(e.text)+styleReset, width)
 	}
 
-	return wrapAll(e.label+"\n"+style+e.text+styleReset, width)
+	return wrapAll(e.label+"\n"+style+linkify(e.text)+styleReset, width)
 }
 
 // wrapAll breaks text, which may hold several lines, into rows of width
@@ -567,7 +567,7 @@ func bubble(t theme, text string, files []string, steered bool, width int) []str
 	var inside []string
 
 	for _, line := range strings.Split(untabbed(text), "\n") {
-		inside = append(inside, wrap(line, room)...)
+		inside = append(inside, wrap(linkify(line), room)...)
 	}
 
 	if len(files) > 0 {

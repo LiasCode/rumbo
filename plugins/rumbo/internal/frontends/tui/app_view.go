@@ -403,7 +403,7 @@ func (a *app) questionComposer(width, height int) ([]string, int, int) {
 	border := a.theme.warning
 	room := max(min(10, height/3), 1)
 
-	asked := wrapAll(a.questionText, inner)
+	asked := wrapAll(linkify(a.questionText), inner)
 
 	if len(asked) > room {
 		asked = append(asked[:room-1], cut(asked[room-1], inner-1)+"…")

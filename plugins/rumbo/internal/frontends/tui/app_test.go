@@ -30,8 +30,11 @@ type stage struct {
 	sending sync.Mutex
 	sent    []tea.Msg
 	// desktop is what was put in the desktop's clipboard, and its primary
-	// selection, which a test never reaches.
-	desktop []string
+	// selection, and opened the links opened in its browser, which a test
+	// never reaches; unopened makes opening a link fail.
+	desktop  []string
+	opened   []string
+	unopened error
 }
 
 func staged(t *testing.T, handlers frontend.Handlers, info protocol.FrontendInitializeParams) *stage {
@@ -45,6 +48,15 @@ func staged(t *testing.T, handlers frontend.Handlers, info protocol.FrontendInit
 		shown.desktop = append(shown.desktop, map[bool]string{true: "primary: ", false: ""}[primary]+text)
 
 		return "the clipboard", nil
+	}
+	shown.a.opener = func(address string) error {
+		if shown.unopened != nil {
+			return shown.unopened
+		}
+
+		shown.opened = append(shown.opened, address)
+
+		return nil
 	}
 	shown.a.clock = func() time.Time { return time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC) }
 	shown.a.send = func(msg tea.Msg) {

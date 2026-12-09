@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/LiasCode/rumbo/internal/frontends/render"
+	"github.com/LiasCode/rumbo/plugins/rumbo/internal/browser"
 	"github.com/LiasCode/rumbo/protocol"
 )
 
@@ -66,9 +67,10 @@ type app struct {
 	input     inputLine
 	files     []string
 	clipboard func(context.Context) (held, error)
-	// copier puts text in the desktop's clipboard, when a test does not
-	// want the desktop's.
+	// copier puts text in the desktop's clipboard, and opener opens a link
+	// in the browser, when a test does not want the desktop's.
 	copier  func(ctx context.Context, text string, primary bool) (string, error)
+	opener  func(address string) error
 	history *history
 	// searching is true while Ctrl-R looks back through the history for
 	// query; found is the entry shown, and before what the input held when
@@ -224,12 +226,19 @@ type (
 		err   error
 	}
 	recalledMsg struct{ asked []string }
-	// copiedMsg is where what was copied went, lines of it.
+	// copiedMsg is where what was copied went, lines of it, and why it was
+	// copied, when it is said.
 	copiedMsg struct {
 		lines   int
 		where   string
 		err     error
 		primary bool
+		why     string
+	}
+	// followedMsg is how opening a link in the browser went.
+	followedMsg struct {
+		address string
+		err     error
 	}
 )
 
@@ -239,6 +248,7 @@ func newApp(conn *protocol.FrontendConn, info protocol.FrontendInitializeParams,
 		clock:   time.Now,
 		history: &history{},
 		copier:  copyToDesktop,
+		opener:  browser.Open,
 	}
 
 	a.now = a.clock()
@@ -471,6 +481,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case copiedMsg:
 		a.copied(msg)
+
+	case followedMsg:
+		cmd = a.followed(msg)
 	}
 
 	return a, tea.Batch(cmd, a.tick())

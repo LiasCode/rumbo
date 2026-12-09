@@ -8,10 +8,11 @@ import (
 // Text is drawn with escape sequences for its styles, which take no room,
 // and is measured, cut, and wrapped by the columns each rune takes.
 
-// Terminal control sequences.
+// Terminal control sequences. A reset ends a link too, so what comes after
+// it, such as the room left on a row, is never part of one.
 const (
 	escape       = "\x1b"
-	styleReset   = escape + "[0m"
+	styleReset   = escape + "[0m" + linkEnd
 	styleBold    = escape + "[1m"
 	styleDim     = escape + "[2m"
 	styleRed     = escape + "[31m"
@@ -82,12 +83,16 @@ func cut(text string, width int) string {
 
 // scan calls each with every rune of text, saying whether it is part of an
 // escape sequence, until each returns false. A sequence is an escape and
-// one character, or an escape, a bracket, and what follows up to a letter.
+// one character; an escape, a bracket, and what follows up to a letter; or
+// an escape, a closing bracket, and what follows up to BEL or an escape and
+// a backslash, as a link is.
 func scan(text string, each func(r rune, escaped bool) bool) {
 	const (
 		plain = iota
 		escaped
 		bracketed
+		commanded
+		ending
 	)
 
 	state := plain
@@ -98,9 +103,17 @@ func scan(text string, each func(r rune, escaped bool) bool) {
 		switch {
 		case state == escaped && r == '[':
 			state = bracketed
+		case state == escaped && r == ']':
+			state = commanded
 		case state == escaped:
 			state = plain
 		case state == bracketed && r >= 0x40 && r <= 0x7e:
+			state = plain
+		case state == commanded && r == 0x07:
+			state = plain
+		case state == commanded && r == 0x1b:
+			state = ending
+		case state == ending:
 			state = plain
 		case state == plain && r == 0x1b:
 			state, inside = escaped, true
@@ -119,7 +132,8 @@ func pad(text string, width int) string {
 
 // wrap breaks text into rows of at most width columns, at spaces when it
 // can. Escape sequences take no room, and a row that goes on with a style
-// begun on the row before starts with that style again.
+// or a link begun on the row before starts with it again, and the row
+// before ends it, so what comes after that row is not part of it.
 func wrap(text string, width int) []string {
 	width = max(width, 1)
 
@@ -172,8 +186,12 @@ func wrap(text string, width int) []string {
 				cells = cells[1:]
 			}
 
+			// What goes on to the next row ends with this one, and starts
+			// again there.
 			if len(cells) == 0 {
 				row.WriteString(trailing)
+			} else if styles != "" {
+				row.WriteString(styleReset)
 			}
 
 			rows = append(rows, row.String())

@@ -477,18 +477,26 @@ func (a *app) wheel(mouse tea.Mouse) {
 	}
 }
 
-// click shows the session clicked in the sidebar, gives the panel the keys
-// when it is clicked, acts on an entry of the conversation as Enter does on
-// a call or on what the person asked, and chooses any other, opens the
-// picker on the model under the composer, and gives the composer the
-// keyboard when it is clicked. A click goes to nothing while something
-// floats.
+// click opens the link clicked, shows the session clicked in the sidebar,
+// gives the panel the keys when it is clicked, acts on an entry of the
+// conversation as Enter does on a call or on what the person asked, and
+// chooses any other, opens the picker on the model under the composer, and
+// gives the composer the keyboard when it is clicked. A click goes to
+// nothing while something floats.
 func (a *app) click(mouse tea.Mouse) tea.Cmd {
 	if mouse.Button != tea.MouseLeft || a.floating() {
 		return nil
 	}
 
 	shown := a.layout()
+
+	// A link is found where it is drawn, so its whole address is known
+	// wherever it was broken over rows.
+	if rows := a.screenRows(shown); mouse.Y >= 0 && mouse.Y < len(rows) {
+		if address := linkAt(rows[mouse.Y], mouse.X); address != "" {
+			return a.follow(address)
+		}
+	}
 
 	if mouse.X < shown.side && mouse.Y >= bodyTop {
 		if index, ok := a.sessions.at(mouse.Y - bodyTop); ok {
@@ -534,6 +542,28 @@ func (a *app) click(mouse tea.Mouse) tea.Cmd {
 	}
 
 	return nil
+}
+
+// follow opens a link in the browser, away from the screen, since starting
+// one may take a moment.
+func (a *app) follow(address string) tea.Cmd {
+	open := a.opener
+
+	return func() tea.Msg {
+		return followedMsg{address, open(address)}
+	}
+}
+
+// followed says the link opened in the browser, or, where no browser
+// opens, as over ssh, copies it, to be opened where there is one.
+func (a *app) followed(msg followedMsg) tea.Cmd {
+	if msg.err == nil {
+		a.notice = "opened in the browser: " + msg.address
+
+		return nil
+	}
+
+	return a.clip(msg.address, false, "the link did not open here ("+msg.err.Error()+"): ")
 }
 
 // scroll moves the conversation shown by rows, up for fewer than none; at

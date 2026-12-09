@@ -13,6 +13,7 @@ func TestTheWidthOfTextIsWhatItShows(t *testing.T) {
 		"✅ ⏳ ❌ 🚀":                       11,
 		"é":                            1,
 		escape + "7saved":               5,
+		linkStart("https://a.b") + "link" + linkEnd: 4,
 	} {
 		if got := visibleWidth(text); got != want {
 			t.Errorf("visibleWidth(%q) = %d, want %d", text, got, want)
@@ -35,8 +36,9 @@ func TestTheWidthOfTextIsWhatItShows(t *testing.T) {
 		t.Fatalf("wrap of a long word = %q", got)
 	}
 
-	// Styles take no room, and one that goes on past a row starts the next.
-	if got := wrap("plain "+styleBold+"bold words"+styleReset+" end", 10); strings.Join(got, "|") != "plain "+styleBold+"bold|"+styleBold+"words"+styleReset+" end" {
+	// Styles take no room, and one that goes on past a row ends with it and
+	// starts the next.
+	if got := wrap("plain "+styleBold+"bold words"+styleReset+" end", 10); strings.Join(got, "|") != "plain "+styleBold+"bold"+styleReset+"|"+styleBold+"words"+styleReset+" end" {
 		t.Fatalf("wrap of styled text = %q", got)
 	}
 

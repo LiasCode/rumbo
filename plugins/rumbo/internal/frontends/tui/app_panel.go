@@ -387,6 +387,12 @@ func (a *app) copy(text string) tea.Cmd {
 // toClipboard sends text to the clipboard, or to the primary selection,
 // both through the terminal (OSC 52) and through the desktop.
 func (a *app) toClipboard(text string, primary bool) tea.Cmd {
+	return a.clip(text, primary, "")
+}
+
+// clip is toClipboard, and why, when there is one, is said before where
+// the text went.
+func (a *app) clip(text string, primary bool, why string) tea.Cmd {
 	through, write := tea.SetClipboard(text), a.copier
 
 	if primary {
@@ -401,7 +407,7 @@ func (a *app) toClipboard(text string, primary bool) tea.Cmd {
 
 		where, err := write(ctx, text, primary)
 
-		return copiedMsg{lines: lines, where: where, err: err, primary: primary}
+		return copiedMsg{lines: lines, where: where, err: err, primary: primary, why: why}
 	})
 }
 
@@ -411,11 +417,11 @@ func (a *app) copied(msg copiedMsg) {
 	switch {
 	case msg.primary:
 	case errors.Is(msg.err, errNoDesktop):
-		a.notice = fmt.Sprintf("sent %d line(s) to the terminal's clipboard (OSC 52); if it does not paste, the terminal does not take it, or tmux needs set-clipboard on", msg.lines)
+		a.notice = msg.why + fmt.Sprintf("sent %d line(s) to the terminal's clipboard (OSC 52); if it does not paste, the terminal does not take it, or tmux needs set-clipboard on", msg.lines)
 	case msg.err != nil:
-		a.notice = "could not copy: " + msg.err.Error()
+		a.notice = msg.why + "could not copy: " + msg.err.Error()
 	default:
-		a.notice = fmt.Sprintf("copied %d line(s) to %s", msg.lines, msg.where)
+		a.notice = msg.why + fmt.Sprintf("copied %d line(s) to %s", msg.lines, msg.where)
 	}
 }
 

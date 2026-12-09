@@ -5,6 +5,16 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+### Features
+
+- The terminal UI underlines the web addresses in messages, yours, the
+  model's, code included, and what commands and sign-ins say, and makes
+  them links. A click on one opens it in the browser, the whole address
+  even where the screen broke it over rows; where no browser opens, as
+  over ssh, the click copies it instead, and says so. A Markdown link
+  opens from its label too, and every link is an OSC 8 hyperlink, which a
+  terminal that takes them can open on its own computer.
+
 ### Fixes
 
 - The terminal UI asks what a provider, an extension, or a tool asks in

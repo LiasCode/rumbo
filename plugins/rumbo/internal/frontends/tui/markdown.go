@@ -23,8 +23,9 @@ const (
 
 // markdown shows what the model writes as the Markdown it is: headings,
 // lists, quotes, rules, code blocks, and tables, and in a line code, bold,
-// italics, and links. It works a line at a time, as the text arrives, and
-// what it shows can still be copied: code keeps its text as it was.
+// italics, and links, the web addresses written bare and in code too. It
+// works a line at a time, as the text arrives, and what it shows can still
+// be copied: code keeps its text as it was.
 type markdown struct {
 	theme theme
 	// fence is the mark that opened the code block the lines are in, if
@@ -119,7 +120,7 @@ func (m *markdown) render(text string, width int, whole bool) string {
 	}
 
 	if m.fence != "" {
-		return m.theme.code + text + styleReset
+		return m.theme.code + linkify(text) + styleReset
 	}
 
 	if found := headingLine.FindStringSubmatch(text); found != nil {
@@ -365,12 +366,34 @@ func isRule(row []string) bool {
 const escapable = "\\`*_{}[]()#+-.!|>~"
 
 // inline styles the spans of one line: code, bold, italics, and links. A
+// web address is a link as it is, and the marks in it are part of it. A
 // mark that nothing closes stays as it is.
 func (t theme) inline(text string) string {
+	return t.spans(text, true)
+}
+
+// spans styles the spans of text, with its web addresses as links while
+// linking, which they are not inside the label of a link.
+func (t theme) spans(text string, linking bool) string {
 	var out strings.Builder
+
+	linked := func(text string) string {
+		if linking {
+			return linkify(text)
+		}
+
+		return text
+	}
 
 	for index := 0; index < len(text); {
 		rest := text[index:]
+
+		if size := addressAt(text, index); size > 0 {
+			out.WriteString(linked(rest[:size]))
+			index += size
+
+			continue
+		}
 
 		switch {
 		case rest[0] == '\\' && len(rest) > 1 && strings.IndexByte(escapable, rest[1]) >= 0:
@@ -383,7 +406,7 @@ func (t theme) inline(text string) string {
 			ticks := len(rest) - len(strings.TrimLeft(rest, "`"))
 
 			if end := strings.Index(rest[ticks:], rest[:ticks]); end >= 0 {
-				out.WriteString(t.code + rest[ticks:ticks+end] + styleColorOff)
+				out.WriteString(t.code + linked(rest[ticks:ticks+end]) + styleColorOff)
 				index += 2*ticks + end
 
 				continue
@@ -396,7 +419,7 @@ func (t theme) inline(text string) string {
 
 		case strings.HasPrefix(rest, "**"):
 			if end := closing(rest[2:], "**"); end >= 0 {
-				out.WriteString(styleBold + t.inline(rest[2:2+end]) + styleWeightOff)
+				out.WriteString(styleBold + t.spans(rest[2:2+end], linking) + styleWeightOff)
 				index += 4 + end
 
 				continue
@@ -407,18 +430,26 @@ func (t theme) inline(text string) string {
 
 			// An underscore inside a word, as in snake_case, is part of it.
 			if end >= 0 && (rest[0] == '*' || (!wordBefore(text, index) && !wordAfter(text, index+2+end))) {
-				out.WriteString(styleItalic + t.inline(rest[1:1+end]) + styleItalicOff)
+				out.WriteString(styleItalic + t.spans(rest[1:1+end], linking) + styleItalicOff)
 				index += 2 + end
 
 				continue
 			}
 
+		// A link to a web address takes the reader there from its label as
+		// from the address shown after it; the label holds no other.
 		case rest[0] == '[':
 			if label, target, size, ok := link(rest); ok {
-				out.WriteString(styleUnderline + t.inline(label) + styleUnderlineOff)
+				shown := t.spans(label, false)
+
+				if linking && addressAt(target, 0) == len(target) {
+					out.WriteString(hyperlink(target, shown))
+				} else {
+					out.WriteString(styleUnderline + shown + styleUnderlineOff)
+				}
 
 				if target != label {
-					out.WriteString(styleDim + " (" + target + ")" + styleWeightOff)
+					out.WriteString(styleDim + " (" + linked(target) + ")" + styleWeightOff)
 				}
 
 				index += size
