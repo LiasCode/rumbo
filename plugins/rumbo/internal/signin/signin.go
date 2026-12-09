@@ -1,21 +1,18 @@
 // Package signin holds what signing in with OAuth in the person's browser
-// takes, whoever signs in: values that cannot be guessed, a listener on the
-// loopback for the browser to come back to, and opening the browser. What
-// is asked of which server, and what is made of its answer, is the caller's.
+// takes, whoever signs in: values that cannot be guessed, and a listener on
+// the loopback for the browser to come back to. Opening the browser is the
+// browser package's. What is asked of which server, and what is made of its
+// answer, is the caller's.
 package signin
 
 import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"runtime"
 	"time"
 )
 
@@ -90,31 +87,4 @@ func (l *Listener) Close() {
 // once.
 func SameState(query url.Values, state string) bool {
 	return len(query["state"]) == 1 && subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) == 1
-}
-
-// OpenBrowser opens address in the person's browser, where there is one to
-// open: on Linux, only in a graphical session, so a browser that would run
-// in the terminal is never started. On Windows, url.dll opens it, since
-// cmd's start would cut the address at its first &.
-func OpenBrowser(address string) error {
-	var command *exec.Cmd
-
-	switch {
-	case runtime.GOOS == "darwin":
-		command = exec.Command("open", address)
-	case runtime.GOOS == "windows":
-		command = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
-	case os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "":
-		command = exec.Command("xdg-open", address)
-	default:
-		return errors.New("there is no browser here to open")
-	}
-
-	if err := command.Start(); err != nil {
-		return err
-	}
-
-	go command.Wait()
-
-	return nil
 }

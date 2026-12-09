@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LiasCode/rumbo/plugins/rumbo/internal/browser"
 	"github.com/LiasCode/rumbo/plugins/rumbo/internal/credentials"
 	"github.com/LiasCode/rumbo/plugins/rumbo/internal/providers/openai"
 	"github.com/LiasCode/rumbo/plugins/rumbo/internal/signin"
@@ -62,7 +63,7 @@ func New() *Handler {
 		auth:   &auth{issuer: "https://auth.openai.com", client: client},
 		api:    resource,
 		client: client,
-		open:   signin.OpenBrowser,
+		open:   browser.Open,
 	}
 
 	h.responses = &openai.Responses{Post: h.post, Failure: failure, Unlimited: true}

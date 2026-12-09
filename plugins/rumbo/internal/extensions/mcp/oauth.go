@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LiasCode/rumbo/plugins/rumbo/internal/browser"
 	"github.com/LiasCode/rumbo/plugins/rumbo/internal/credentials"
 	"github.com/LiasCode/rumbo/plugins/rumbo/internal/signin"
 	"github.com/LiasCode/rumbo/protocol"
@@ -75,7 +76,7 @@ func newSignIn(server, clientID string) *signIn {
 		clientID: clientID,
 		store:    credentials.Default("mcp"),
 		client:   &http.Client{Timeout: 30 * time.Second},
-		open:     signin.OpenBrowser,
+		open:     browser.Open,
 		now:      time.Now,
 	}
 }
