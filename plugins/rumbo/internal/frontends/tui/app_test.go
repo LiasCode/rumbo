@@ -442,15 +442,22 @@ func TestThePickerChangesTheModelAndAnOption(t *testing.T) {
 	}
 }
 
-// A question of a provider's function opens over everything, with a line
-// of its own for the answer, so what was being typed in the composer
-// stays; a secret answer shows as dots, and is neither shown nor kept.
-func TestTheProviderAsksInADialog(t *testing.T) {
+// A question of a provider's function is answered in the composer, with a
+// line of its own for the answer, so what was being typed there stays, and
+// the conversation stays in view beside it, to be scrolled and copied from:
+// what the function said before it asked, such as where to sign in, comes
+// before the question in it. A secret answer shows as dots, and is neither
+// shown nor kept.
+func TestTheProviderAsksInTheComposer(t *testing.T) {
+	const address = "https://example.com/sign-in?state=abc"
+
 	handlers := frontend.Handlers{
 		Describe: func(context.Context) (protocol.DescribeResult, error) {
 			return protocol.DescribeResult{Provider: "toy", Offers: protocol.Description{Functions: []protocol.Function{{Name: "login"}}}}, nil
 		},
 		Invoke: func(ctx context.Context, _ protocol.InvokeParams, dialog protocol.Dialog) (json.RawMessage, error) {
+			dialog.Say(address)
+
 			code, err := dialog.Ask(ctx, "Paste the code", true)
 
 			if err != nil {
@@ -509,20 +516,34 @@ func TestTheProviderAsksInADialog(t *testing.T) {
 	// Enter takes /login from the menu, and sends it.
 	key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	key(tea.KeyPressMsg{Code: tea.KeyEnter})
-	await(func() bool { return s.a.question != nil })
+	await(func() bool {
+		return s.a.question != nil && slices.ContainsFunc(s.a.shown.entries, func(each *entry) bool { return each.text == address })
+	})
+
+	if screen := s.screen(); !inOrder(screen, "› /login", "[provider toy] "+address, "the provider asks", "Paste the code", "the answer is not shown, nor kept", "Esc gives up") {
+		t.Fatalf("the question:\n%s", screen)
+	}
+
+	// The conversation can be gone into while the question waits, to copy
+	// what the provider said, and typing goes back to the answer.
+	key(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+
+	if s.a.focus != focusConversation || s.a.shown.entries[s.a.shown.selected].copied() != address {
+		t.Fatalf("chosen %d with the keys at %d:\n%s", s.a.shown.selected, s.a.focus, s.screen())
+	}
 
 	for _, r := range "4711" {
 		key(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 
-	if screen := s.screen(); !inOrder(screen, "the provider asks", "Paste the code", "› ••••") || strings.Contains(screen, "4711") {
-		t.Fatalf("the question:\n%s", screen)
+	if screen := s.screen(); !inOrder(screen, "the provider asks", "Paste the code", "› ••••") || strings.Contains(screen, "4711") || s.a.focus != focusComposer {
+		t.Fatalf("the answer:\n%s", screen)
 	}
 
 	key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	await(func() bool { return !s.a.asking })
 
-	if screen := s.screen(); !inOrder(screen, "› /login", "Paste the code", "› (not shown)", "signed in with 4711") || s.a.question != nil {
+	if screen := s.screen(); !inOrder(screen, "› /login", address, "Paste the code", "› (not shown)", "signed in with 4711") || s.a.question != nil {
 		t.Fatalf("the screen:\n%s", screen)
 	}
 
@@ -530,6 +551,26 @@ func TestTheProviderAsksInADialog(t *testing.T) {
 		if strings.Contains(entry, "4711") {
 			t.Fatalf("the answer is kept: %q", s.a.history.entries)
 		}
+	}
+
+	// Escape gives the function up, and what it asked stays told before
+	// how it ended.
+	s.a.shown.entries = nil
+
+	for _, r := range "/login" {
+		key(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+
+	key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	await(func() bool {
+		return s.a.question != nil && s.a.invoking != 0 && slices.ContainsFunc(s.a.shown.entries, func(each *entry) bool { return each.text == address })
+	})
+	key(tea.KeyPressMsg{Code: tea.KeyEscape})
+	await(func() bool { return !s.a.asking })
+
+	if screen := s.screen(); !inOrder(screen, "› /login", address, "Paste the code", "[provider toy]", "cancelled before it finished") || s.a.question != nil {
+		t.Fatalf("given up:\n%s", screen)
 	}
 }
 
@@ -738,10 +779,10 @@ func TestAnExtensionsFunctionsAreCalledAfterIt(t *testing.T) {
 }
 
 // A tool of a run tells what it is doing on its line, and what it asks
-// opens over everything, naming the tool; Escape declines, which leaves
-// the tool to decide and the run going. What an extension prints is marked
-// as an extension's.
-func TestAToolOfARunAsksInADialog(t *testing.T) {
+// is answered in the composer, naming the tool, with the run in view;
+// Escape declines, which leaves the tool to decide and the run going. What
+// an extension prints is marked as an extension's.
+func TestAToolOfARunAsksInTheComposer(t *testing.T) {
 	handlers := frontend.Handlers{
 		Run: func(_ protocol.RunParams, run *frontend.Run) (frontend.Work, error) {
 			return func(ctx context.Context) (string, error) {
@@ -816,7 +857,7 @@ func TestAToolOfARunAsksInADialog(t *testing.T) {
 
 	ask()
 
-	if screen := s.screen(); !inOrder(screen, "the tool bash asks", "[tool bash] Run rm -rf build?", "Esc declines") || !strings.Contains(screen, "bash rm -rf build  0.0s  checking the command") {
+	if screen := s.screen(); !inOrder(screen, "bash rm -rf build  0.0s  checking the command", "the tool bash asks", "Run rm -rf build?", "Esc declines") {
 		t.Fatalf("the question:\n%s", screen)
 	}
 

@@ -84,9 +84,10 @@ type app struct {
 	// asking is true while a command waits for its answer.
 	asking bool
 	// invoking is the id of the provider's function in progress, which
-	// Escape gives up, and question what it asked: in which conversation,
-	// marked as whose, and in what words; reply is what is typed to answer
-	// it.
+	// Escape gives up, and question what it asked, which the composer
+	// shows until it is answered: in which conversation, marked as whose,
+	// and in what words; reply is what is typed to answer it, apart from
+	// what was typed in the composer before.
 	invoking      int64
 	question      *question
 	questionIn    *conversation
@@ -95,7 +96,7 @@ type app struct {
 	questionFrom  string
 	reply         inputLine
 	// actions, form, and confirming are what floats over the screen while
-	// they are open, after a question.
+	// they are open.
 	actions    *actions
 	form       *form
 	confirming *confirmation
@@ -330,6 +331,15 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 
+		// An answer is one line, whatever was pasted.
+		if a.question != nil && a.focus == focusComposer {
+			for _, r := range strings.Join(strings.Fields(msg.Content), " ") {
+				a.reply.insert(r)
+			}
+
+			break
+		}
+
 		// A file dropped on the terminal is pasted as its path.
 		if files := dropped(msg.Content); len(files) > 0 {
 			a.files = append(a.files, files...)
@@ -421,26 +431,18 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.asked(msg)
 
 	case toolAskedMsg:
-		who := "the tool " + msg.asked.Name
-
-		// One asked in a session that does not show says which.
-		if msg.host != a.host {
-			who += " in “" + titleOf(msg.host) + "”"
-		}
-
 		cmd = a.asked(askedMsg{
 			conv:     msg.host.shown,
 			label:    a.theme.provider + "[tool " + msg.asked.Name + "]" + styleReset,
 			question: msg.question,
 			text:     msg.asked.Text,
-			who:      who,
+			who:      "the tool " + msg.asked.Name,
 		})
 
 	case askGoneMsg:
 		// What was typed of the answer goes with the question.
 		if a.question == msg.question {
-			a.question = nil
-			a.reply.clear()
+			a.settle()
 		}
 
 	case formListedMsg:
@@ -798,16 +800,63 @@ func (a *app) learned(msg describedMsg) tea.Cmd {
 	return a.refreshMenu()
 }
 
-// asked shows what a provider's function asks the person, in the
-// conversation it was called from and in a question over everything else,
-// whose line the answer is typed in.
+// asked shows what a provider's function, an extension's, or a tool asks
+// the person in the composer, whose line the answer is typed in, and gives
+// it the keyboard, before anything else. The conversation stays in view
+// beside it, with what the function said, such as an address to open,
+// which the person can scroll and copy from.
 func (a *app) asked(msg askedMsg) tea.Cmd {
 	a.question, a.questionIn, a.questionLabel, a.questionText, a.questionFrom = msg.question, msg.conv, msg.label, msg.text, msg.who
 	a.reply.clear()
-	a.actions, a.form, a.confirming = nil, nil, nil
-	msg.conv.add(&entry{kind: entrySaid, label: msg.label, text: msg.text})
+	a.actions, a.form, a.confirming, a.menu = nil, nil, nil, nil
 
-	return a.notify("rumbo: " + msg.who + " asks: " + msg.text)
+	if a.searching {
+		a.input.set(a.before)
+		a.searching = false
+	}
+
+	if a.focus == focusConversation {
+		a.leaveConversation()
+	}
+
+	a.focus = focusComposer
+
+	// A panel that took the conversation's place would hide the composer.
+	if a.layout().covered {
+		a.panels.shown = panelNone
+	}
+
+	return a.notify("rumbo: " + a.asker() + " asks: " + msg.text)
+}
+
+// asker is who asks the question open, in words, and in which session when
+// it is not the one shown.
+func (a *app) asker() string {
+	if a.questionIn == a.shown {
+		return a.questionFrom
+	}
+
+	for _, held := range a.hosts {
+		if held.shown == a.questionIn {
+			return a.questionFrom + " in “" + titleOf(held) + "”"
+		}
+	}
+
+	return a.questionFrom
+}
+
+// settle closes the question open, and leaves what it asked in the
+// conversation it was asked in, where the answer follows it. It is told
+// there once it is over, so it comes after what the function said before
+// it asked, whose words reach the terminal UI their own way.
+func (a *app) settle() *question {
+	asked := a.question
+
+	a.question = nil
+	a.reply.clear()
+	a.questionIn.add(&entry{kind: entrySaid, label: a.questionLabel, text: a.questionText})
+
+	return asked
 }
 
 // askForTool is what answers a tool's question during a run: it opens the
@@ -833,26 +882,21 @@ func (a *app) askForTool(held *host, ctx context.Context, asked protocol.Fronten
 
 // decline closes a tool's question without an answer.
 func (a *app) decline() {
-	close(a.question.declined)
-
-	a.question = nil
-	a.reply.clear()
+	close(a.settle().declined)
 	a.questionIn.add(&entry{kind: entryTyped, text: "(declined)"})
 }
 
 // answer gives what was typed to the question waiting for it. A secret
 // answer is not shown, and no answer is kept in the history.
 func (a *app) answer() {
-	asked := a.question
 	text := a.reply.String()
+	asked := a.settle()
 	shown := text
 
 	if asked.secret {
 		shown = "(not shown)"
 	}
 
-	a.question = nil
-	a.reply.clear()
 	a.questionIn.add(&entry{kind: entryTyped, text: shown})
 	asked.answer <- text
 }

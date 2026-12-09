@@ -5,6 +5,17 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+### Fixes
+
+- The terminal UI asks what a provider, an extension, or a tool asks in
+  the composer, and no longer in a dialog over the screen. The dialog hid
+  the conversation, and with it the address a sign-in such as `/login`
+  says to open, which could then not be copied when no browser opened.
+  Now the conversation stays in view while the question waits, to scroll
+  and to copy from, with the mouse or with Shift-Tab and c, and the
+  question is told in it once it is over, after what the function said
+  before it asked.
+
 ## 0.13.2 (2026-12-05)
 
 ### Fixes

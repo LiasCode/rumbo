@@ -28,6 +28,12 @@ func (a *app) press(key tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 
+	// A question takes the composer's keys, but those that scroll the
+	// conversation, which is where what to answer may be.
+	if a.question != nil && a.focus == focusComposer && stroke != "pgup" && stroke != "pgdown" {
+		return a.questionKey(key, stroke)
+	}
+
 	switch stroke {
 	// Ctrl-P starts a command, as a slash on an empty line does.
 	case "ctrl+p":
@@ -141,8 +147,12 @@ func edit(line *inputLine, key tea.KeyPressMsg, stroke string) bool {
 	return true
 }
 
-// composerKey applies a key to the composer.
+// composerKey applies a key to the composer, or to the question it shows.
 func (a *app) composerKey(key tea.KeyPressMsg, stroke string) tea.Cmd {
+	if a.question != nil {
+		return a.questionKey(key, stroke)
+	}
+
 	open := a.menu != nil && len(a.menu.shown) > 0
 	before := a.input.String()
 	browsed := false
@@ -274,6 +284,40 @@ func (a *app) composerKey(key tea.KeyPressMsg, stroke string) tea.Cmd {
 	}
 
 	return tea.Batch(cmd, a.refreshMenu())
+}
+
+// questionKey applies a key to the question the composer shows: Enter
+// sends what is typed, Escape gives up the function that asked, or
+// declines to answer a tool, and Shift-Tab goes up into the conversation,
+// to copy what the function said, as an address to open, while the
+// question waits.
+func (a *app) questionKey(key tea.KeyPressMsg, stroke string) tea.Cmd {
+	switch stroke {
+	case "enter":
+		a.answer()
+
+	case "esc", "ctrl+c":
+		if a.question.declined != nil {
+			a.decline()
+			return nil
+		}
+
+		// What was asked is told before how the function given up ended,
+		// which comes before the question would go by itself.
+		if a.invoking != 0 {
+			a.settle()
+		}
+
+		a.cancel()
+
+	case "shift+tab":
+		a.enterConversation()
+
+	default:
+		edit(&a.reply, key, stroke)
+	}
+
+	return nil
 }
 
 // cancel gives up the provider's function in progress, else cancels the run

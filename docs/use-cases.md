@@ -807,16 +807,22 @@ speaks the Agent Frontend Protocol with the host.
   <name>]`, or `[extension <name>]`, by where they come from; what an
   extension prints is marked `[extension]` and starts with its name.
 - What a provider's function says shows marked as the provider's. Its
-  question opens in a dialog with a line of its own for the answer, so
-  what was typed in the composer stays; a secret answer shows as dots and
-  is kept nowhere, not even in the history.
+  question is answered in the composer, which says who asks and takes the
+  keyboard, with a line of its own for the answer, so what was typed there
+  stays; a secret answer shows as dots and is kept nowhere, not even in
+  the history. The conversation stays in view while it waits, so what the
+  function said, such as the address a sign-in opens in the browser, can
+  be scrolled with PgUp and PgDn and copied, with the mouse or with
+  Shift-Tab and c, when no browser opens. The question is told in the
+  conversation once it is over, followed by the answer.
 - An extension's functions are called after its name, such as
   `/extensions notes forget`, offered by the menu there, and talk with the
   person as the provider's do.
-- What a tool asks during a run opens in the same dialog, naming the tool,
-  in the conversation that shows the run. Escape declines to answer, which
-  leaves the tool to decide and the run going; the question goes when its
-  run ends.
+- What a tool asks during a run is answered in the composer the same way,
+  naming the tool, and the session when it is not the one shown, and is
+  told in the conversation that shows the run. Escape declines to answer,
+  which leaves the tool to decide and the run going; the question goes
+  when its run ends.
 - A call in progress shows what it last said it is doing, on its line.
 - The composer takes several lines: Enter sends them, and Alt-Enter,
   Shift-Enter, or Ctrl-J starts a new line. Pasted text keeps its line

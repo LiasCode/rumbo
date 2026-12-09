@@ -11,9 +11,9 @@ import (
 )
 
 // What floats over the screen and takes the keyboard while it is open:
-// the command palette, a form, a confirmation, or a question of a
-// provider's function, which comes before the rest. Only one is open at a
-// time.
+// the command palette, a form, or a confirmation. Only one is open at a
+// time. A question is not among them: it is answered in the composer, so
+// the conversation stays to be read and copied from.
 
 // confirmation asks the person to agree to a function that cannot be
 // undone, with the words its description gives, before it is called.
@@ -50,15 +50,13 @@ type (
 
 // floating reports whether something floats over the screen.
 func (a *app) floating() bool {
-	return a.question != nil || a.confirming != nil || a.form != nil || a.actions != nil
+	return a.confirming != nil || a.form != nil || a.actions != nil
 }
 
 // floatingKey applies a key to what floats, and reports whether something
 // did.
 func (a *app) floatingKey(key tea.KeyPressMsg, stroke string) (tea.Cmd, bool) {
 	switch {
-	case a.question != nil:
-		return a.questionKey(key, stroke), true
 	case a.confirming != nil:
 		return a.confirmKey(stroke), true
 	case a.form != nil:
@@ -72,22 +70,17 @@ func (a *app) floatingKey(key tea.KeyPressMsg, stroke string) (tea.Cmd, bool) {
 
 // pasteFloating puts pasted text in the line of what floats, on one line.
 func (a *app) pasteFloating(text string) {
-	line := strings.Join(strings.Fields(text), " ")
-
-	switch {
-	case a.question != nil:
-		for _, r := range line {
-			a.reply.insert(r)
-		}
-	case a.form != nil && len(a.form.fields) > 0:
-		focused := a.form.fields[a.form.focus]
-
-		for _, r := range line {
-			focused.value.insert(r)
-		}
-
-		focused.edited()
+	if a.form == nil || len(a.form.fields) == 0 {
+		return
 	}
+
+	focused := a.form.fields[a.form.focus]
+
+	for _, r := range strings.Join(strings.Fields(text), " ") {
+		focused.value.insert(r)
+	}
+
+	focused.edited()
 }
 
 // actionsKey applies a key to the menu of what can be done with a message:
@@ -384,27 +377,6 @@ func (a *app) change(changes []pickChange) tea.Cmd {
 	}
 }
 
-// questionKey applies a key to a question: Enter sends what is typed, and
-// Escape gives up the function that asked, or declines to answer a tool.
-func (a *app) questionKey(key tea.KeyPressMsg, stroke string) tea.Cmd {
-	switch stroke {
-	case "enter":
-		a.answer()
-
-	case "esc", "ctrl+c":
-		if a.question.declined != nil {
-			a.decline()
-		} else {
-			a.cancel()
-		}
-
-	default:
-		edit(&a.reply, key, stroke)
-	}
-
-	return nil
-}
-
 // float draws what floats over rows, the screen, which shows dimmed under
 // it, and returns where the cursor is, if it shows.
 func (a *app) float(rows []string) ([]string, *tea.Cursor) {
@@ -417,26 +389,6 @@ func (a *app) float(rows []string) ([]string, *tea.Cursor) {
 	var body []string
 
 	switch {
-	case a.question != nil:
-		border, title = a.theme.warning, a.questionFrom+" asks"
-		body = append(wrapAll(a.questionLabel+" "+a.questionText, inner), "")
-
-		typed, _, column := a.reply.view(inner-2, 1, a.question.secret)
-		cursorRow, cursorColumn = len(body), 2+column
-		body = append(body, a.theme.warning+"› "+styleColorOff+typed[0], "")
-
-		hint := "Enter sends the answer · Esc gives up"
-
-		if a.question.declined != nil {
-			hint = "Enter sends the answer · Esc declines"
-		}
-
-		if a.question.secret {
-			hint = "the answer is not shown, nor kept · " + hint
-		}
-
-		body = append(body, styleDim+hint+styleReset)
-
 	case a.confirming != nil:
 		border, title = a.theme.failure, a.confirming.function.Name
 		body = append(wrapAll(a.confirming.function.Confirm, inner), "")

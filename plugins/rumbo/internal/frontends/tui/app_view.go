@@ -344,6 +344,10 @@ func (a *app) welcome(width, height int) []string {
 // the model, how full its context is, what the session spent, and how the
 // run here stands. It returns where the cursor is in it.
 func (a *app) composer(width, height int) ([]string, int, int) {
+	if a.question != nil {
+		return a.questionComposer(width, height)
+	}
+
 	inner := max(width-4, 1)
 	typed, row, column := a.input.view(inner, max(min(10, height/3), 1), false)
 
@@ -388,6 +392,62 @@ func (a *app) composer(width, height int) ([]string, int, int) {
 	rows = append(rows, border+"╰"+strings.Repeat("─", inner+2)+"╯"+styleReset)
 
 	return rows, row + 1, column
+}
+
+// questionComposer draws the composer while it shows a question: who asks
+// in its border, what is asked, and the answer typed after it, as dots
+// when it is secret, over the composer's last row. What was typed in the
+// composer before waits for the question to be over.
+func (a *app) questionComposer(width, height int) ([]string, int, int) {
+	inner := max(width-4, 1)
+	border := a.theme.warning
+	room := max(min(10, height/3), 1)
+
+	asked := wrapAll(a.questionText, inner)
+
+	if len(asked) > room {
+		asked = append(asked[:room-1], cut(asked[room-1], inner-1)+"…")
+	}
+
+	typed, row, column := a.reply.view(inner-2, room, a.question.secret)
+
+	if a.reply.empty() {
+		typed = []string{styleDim + "type the answer" + styleReset}
+
+		if a.question.secret {
+			typed = []string{styleDim + "the answer is not shown, nor kept" + styleReset}
+		}
+	}
+
+	line := func(text string) string {
+		return border + "│" + styleReset + " " + fit(text, inner) + " " + border + "│" + styleReset
+	}
+
+	top := cut("─ "+a.asker()+" asks ", inner+2)
+	rows := []string{border + "╭" + styleBold + top + styleWeightOff + strings.Repeat("─", max(inner+2-visibleWidth(top), 0)) + "╮" + styleReset}
+
+	for _, text := range asked {
+		rows = append(rows, line(text))
+	}
+
+	for index, text := range typed {
+		lead := "  "
+
+		if index == 0 {
+			lead = border + "› " + styleColorOff
+		}
+
+		rows = append(rows, line(lead+text))
+	}
+
+	if height >= 30 {
+		rows = append(rows, line(""))
+	}
+
+	rows = append(rows, line(a.footer(inner)))
+	rows = append(rows, border+"╰"+strings.Repeat("─", inner+2)+"╯"+styleReset)
+
+	return rows, 1 + len(asked) + row, 2 + column
 }
 
 // ghost is what the command being typed still takes, to show after the
@@ -543,6 +603,12 @@ func (a *app) hint(width int, below bool) string {
 	switch {
 	case a.notice != "":
 		keys = a.theme.warning + a.notice + styleColorOff
+	case a.question != nil && a.focus == focusComposer:
+		keys = styleDim + "Enter sends the answer · Esc gives up · Shift-Tab messages, to copy from them · PgUp PgDn scroll" + styleWeightOff
+
+		if a.question.declined != nil {
+			keys = styleDim + "Enter sends the answer · Esc declines · Shift-Tab messages, to copy from them · PgUp PgDn scroll" + styleWeightOff
+		}
 	case a.searching && a.found < 0 && a.query != "":
 		keys = "search: " + a.query + styleDim + "  (nothing holds it)" + styleWeightOff
 	case a.searching:
