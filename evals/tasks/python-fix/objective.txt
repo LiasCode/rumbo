@@ -1,1 +1,0 @@
-python3 report.py prints wrong totals per region. Fix it.

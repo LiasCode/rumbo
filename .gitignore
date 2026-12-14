@@ -1,6 +1,1 @@
-/rumbo
-/bin
-/baseline.jsonl
-/results*.jsonl
-/dist
-__pycache__/
+/target

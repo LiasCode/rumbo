@@ -1,0 +1,14 @@
+# Each layer of rumbo is a crate of its own, so what a layer may know of the
+# others is what its dependencies say. See docs/architecture.md.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/LiasCode/rumbo"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

@@ -1,7 +1,5 @@
 # The checks every change runs, as AGENTS.md lists them, on Linux, macOS,
-# and Windows:
-# what is pushed to main, and pull requests into it. A release tag has its
-# own workflow, which runs them again.
+# and Windows: what is pushed to main, and pull requests into it.
 name: ci
 
 on:
@@ -23,21 +21,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      # Windows checks the files out with CRLF line ends, which gofmt would
-      # report in every file.
+      # rustup installs what rust-toolchain.toml asks for.
+      - name: Toolchain
+        run: rustup show
+      # How the code is formatted does not depend on the system.
       - name: Format
-        if: runner.os != 'Windows'
-        run: test -z "$(gofmt -l .)"
-      - name: Vet
-        run: go vet ./...
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: go test -race ./...
+        run: cargo test --workspace
       - name: Build
-        run: go build -o bin/rumbo ./cmd/rumbo
-      # The tasks are bash scripts that use Unix tools.
-      - name: Evaluation tasks are sound
-        if: runner.os != 'Windows'
-        run: go run ./evals -selftest
+        run: cargo build --workspace --release

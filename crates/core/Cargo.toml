@@ -1,0 +1,23 @@
+[package]
+name = "rumbo-core"
+description = "The core of rumbo: the agent loop and the tools the model acts with"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+memchr = "2.8.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["fs", "macros", "process", "rt", "sync", "time"] }
+tokio-util = "0.7.20"
+
+[target."cfg(unix)".dependencies]
+nix = { version = "0.32.0", features = ["signal"] }

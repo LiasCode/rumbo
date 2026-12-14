@@ -1,0 +1,331 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::de::IgnoredAny;
+use tokio_util::sync::CancellationToken;
+
+use crate::conversation::Conversation;
+use crate::message::{Block, Message, ToolCall, ToolResult};
+use crate::model::{Model, ModelError, Request, Response, Stop};
+use crate::tool::{Tool, ToolDef};
+
+/// How many answers in a row may be cut by the limit on their length before
+/// the run gives up instead of looping.
+const MAX_CONTINUATIONS: usize = 3;
+
+/// What the harness tells the model about an answer that was cut. Both are
+/// part of the conversation, so the model's history shows exactly what it
+/// was told.
+const CUT_TEXT: &str =
+    "[harness] Your response was cut off by the output limit. Continue exactly where it stopped.";
+
+const CUT_CALL: &str = "not executed: the response was cut off by the output limit before this call was complete. Send it again; if it is large, split the work into smaller calls.";
+
+/// What happens during a run. Besides `Text` and `Notice`, each event is
+/// something added to the conversation, so whoever listens can keep all of
+/// it as it happens.
+#[derive(Debug, Clone, Copy)]
+pub enum Event<'a> {
+    /// A piece of the model's answer, as it is written.
+    Text(&'a str),
+    /// The model's whole message.
+    Answered { message: &'a Message, stop: Stop },
+    /// A call is about to run.
+    ToolStarted(&'a ToolCall),
+    /// A call got its result. One that was not run, because the answer that
+    /// made it was cut, finishes without having started.
+    ToolFinished {
+        call: &'a ToolCall,
+        result: &'a ToolResult,
+        took: Duration,
+    },
+    /// The model was told what the user said to the run.
+    Steered(&'a str),
+    /// The model was told something by the harness.
+    Told(&'a str),
+    /// What the user should know that the model did not say: something the
+    /// loop did on its own.
+    Notice(&'a str),
+}
+
+/// Is told what happens during a run. It is how whoever follows the work
+/// sees it; the loop works the same whoever listens.
+pub trait Observer: Send + Sync {
+    fn event(&self, event: Event<'_>);
+}
+
+/// Holds what the user says to a run while it works. The loop looks before
+/// every request, so what was said reaches the model at its next turn.
+pub trait Inbox: Send + Sync {
+    /// Returns what was said since the last call, in order.
+    fn take(&self) -> Vec<String>;
+}
+
+/// Why a run ended without the model finishing.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error("the run was cancelled")]
+    Cancelled,
+    #[error("the model refused the request")]
+    Refused,
+    #[error("the response hit the output limit {0} times in a row")]
+    CutShort(usize),
+    #[error("the run was stopped after {0} turns")]
+    TurnLimit(usize),
+    #[error("there is nothing to answer: the conversation does not end in the user's turn")]
+    NothingToAnswer,
+    #[error(transparent)]
+    Model(ModelError),
+}
+
+/// Everything a run needs. Each dependency is a trait or plain data, so any
+/// of them can be replaced without touching the others.
+pub struct Agent {
+    pub model: Arc<dyn Model>,
+    /// The tools the model may call, in the order they are declared to it.
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub system: String,
+    /// The directory the tools work in.
+    pub dir: PathBuf,
+    pub observer: Arc<dyn Observer>,
+    /// How the user speaks to a run in progress, when they can.
+    pub inbox: Option<Arc<dyn Inbox>>,
+    /// Ends a run that keeps going. `None` means no limit.
+    pub max_turns: Option<usize>,
+}
+
+impl Agent {
+    /// Asks the model to answer the conversation and runs the tool calls it
+    /// makes, until it stops calling them, which is how the model says the
+    /// work is done. Whatever way the run ends, the conversation holds all
+    /// that was said in it.
+    pub async fn run(
+        &self,
+        conversation: &mut Conversation,
+        cancel: &CancellationToken,
+    ) -> Result<(), RunError> {
+        let tools: Vec<ToolDef> = self.tools.iter().map(|tool| tool.def()).collect();
+        let mut cuts = 0;
+        let mut turns = 0;
+
+        // A run that was stopped in the middle of its calls left them open.
+        conversation.interrupt();
+
+        loop {
+            turns += 1;
+
+            if let Some(limit) = self.max_turns
+                && turns > limit
+            {
+                return Err(RunError::TurnLimit(limit));
+            }
+
+            self.listen(conversation);
+
+            if !conversation.awaits_answer() {
+                return Err(RunError::NothingToAnswer);
+            }
+
+            let response = self.turn(conversation, &tools, cancel).await?;
+
+            let calls: Vec<ToolCall> = response
+                .content
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::ToolCall(call) => Some(call),
+                    _ => None,
+                })
+                .collect();
+
+            match response.stop {
+                Stop::Refusal => return Err(RunError::Refused),
+
+                Stop::Cut => {
+                    cuts += 1;
+
+                    if cuts > MAX_CONTINUATIONS {
+                        return Err(RunError::CutShort(cuts));
+                    }
+
+                    self.continue_cut(conversation, &calls);
+
+                    continue;
+                }
+
+                Stop::End => cuts = 0,
+            }
+
+            if !calls.is_empty() {
+                self.execute(conversation, &calls, cancel).await?;
+
+                continue;
+            }
+
+            // The model is done, unless the user said something it has not
+            // read.
+            if !self.listen(conversation) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Adds what the user told the run since the loop last looked, so the
+    /// model reads it in its next request. It says whether there was any.
+    fn listen(&self, conversation: &mut Conversation) -> bool {
+        let Some(inbox) = &self.inbox else {
+            return false;
+        };
+
+        let said = inbox.take();
+
+        for text in &said {
+            conversation.say(text.as_str());
+            self.observer.event(Event::Steered(text));
+        }
+
+        !said.is_empty()
+    }
+
+    /// Sends the conversation to the model and adds its answer.
+    async fn turn(
+        &self,
+        conversation: &mut Conversation,
+        tools: &[ToolDef],
+        cancel: &CancellationToken,
+    ) -> Result<Response, RunError> {
+        let request = Request {
+            system: &self.system,
+            messages: conversation.messages(),
+            tools,
+        };
+
+        let mut streamed = false;
+
+        let mut on_text = |text: &str| {
+            streamed = true;
+            self.observer.event(Event::Text(text));
+        };
+
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(RunError::Cancelled),
+            answer = self.model.respond(request, &mut on_text) => answer.map_err(RunError::Model)?,
+        };
+
+        // Telling the text as it is written is optional. Without it the text
+        // is told when the message arrives, so it is seen either way.
+        if !streamed {
+            for block in &response.content {
+                if let Block::Text { text } = block {
+                    self.observer.event(Event::Text(text));
+                }
+            }
+        }
+
+        conversation.answer(response.content.clone());
+
+        if let Some(message) = conversation.messages().last() {
+            self.observer.event(Event::Answered {
+                message,
+                stop: response.stop,
+            });
+        }
+
+        Ok(response)
+    }
+
+    /// Answers a response that was cut short, so the model goes on instead
+    /// of the run ending. Its tool calls are not run: any of them may be
+    /// incomplete.
+    fn continue_cut(&self, conversation: &mut Conversation, calls: &[ToolCall]) {
+        self.observer.event(Event::Notice(
+            "the response was cut off by the output limit; asking the model to continue",
+        ));
+
+        if calls.is_empty() {
+            conversation.say(CUT_TEXT);
+            self.observer.event(Event::Told(CUT_TEXT));
+
+            return;
+        }
+
+        for call in calls {
+            let result = ToolResult {
+                id: call.id.clone(),
+                text: CUT_CALL.to_string(),
+                is_error: true,
+            };
+
+            conversation.result(result.clone());
+
+            self.observer.event(Event::ToolFinished {
+                call,
+                result: &result,
+                took: Duration::ZERO,
+            });
+        }
+    }
+
+    /// Runs the calls in order and adds each result. The calls a cancel
+    /// leaves without a result are closed when the conversation goes on.
+    async fn execute(
+        &self,
+        conversation: &mut Conversation,
+        calls: &[ToolCall],
+        cancel: &CancellationToken,
+    ) -> Result<(), RunError> {
+        for call in calls {
+            if cancel.is_cancelled() {
+                return Err(RunError::Cancelled);
+            }
+
+            self.observer.event(Event::ToolStarted(call));
+
+            let started = Instant::now();
+            let result = self.call(call, cancel).await;
+            let took = started.elapsed();
+
+            conversation.result(result.clone());
+
+            self.observer.event(Event::ToolFinished {
+                call,
+                result: &result,
+                took,
+            });
+        }
+
+        if cancel.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+
+        Ok(())
+    }
+
+    async fn call(&self, call: &ToolCall, cancel: &CancellationToken) -> ToolResult {
+        let failed = |text: String| ToolResult {
+            id: call.id.clone(),
+            text,
+            is_error: true,
+        };
+
+        let Some(tool) = self.tools.iter().find(|tool| tool.def().name == call.name) else {
+            return failed(format!("unknown tool {:?}", call.name));
+        };
+
+        // Arguments arrive as the model wrote them, so they are checked here,
+        // at the boundary, before a tool sees them.
+        if serde_json::from_str::<IgnoredAny>(&call.args).is_err() {
+            return failed("invalid arguments: not valid JSON".to_string());
+        }
+
+        match tool.run(&self.dir, &call.args, cancel).await {
+            Ok(text) => ToolResult {
+                id: call.id.clone(),
+                text,
+                is_error: false,
+            },
+            Err(error) => failed(error.to_string()),
+        }
+    }
+}
