@@ -32,6 +32,16 @@ impl Teller {
         });
     }
 
+    /// Tells that the model was sent ambient context, by the names of its
+    /// sections.
+    pub fn context(&self, sections: Vec<String>) {
+        self.send(wire::Event {
+            kind: wire::EVENT_CONTEXT,
+            sections: Some(&sections),
+            ..wire::Event::default()
+        });
+    }
+
     /// Tells what a summary of the conversation cost. How much the
     /// conversation takes after it is known with the next answer.
     pub fn summarized(&self, usage: Usage, window: Option<u64>) {

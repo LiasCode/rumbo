@@ -71,6 +71,11 @@ frontends:
     command: [/path/to/frontend]
 ```
 
+The model is told of your instructions, in an `AGENTS.md` (or a `CLAUDE.md`)
+in rumbo's directory and in the one you work in, and of your
+[skills](https://agentskills.io), in `skills` in rumbo's directory, in
+`.agents/skills` in the one you work in, and in the plugins you added.
+
 rumbo gives the model your rights: it reads, writes, and runs commands as
 you, without asking and without a sandbox.
 
@@ -82,7 +87,7 @@ you, without asking and without a sandbox.
 - The commands that show and change what is chosen, and the sessions:
   `sessions`, `config`, `system`, `provider`, `frontend`, `plugin`, `log`,
   `request`, and the rest. The file is edited by hand, or from a front end.
-- Extensions, skills, the `computer` tool, and your instructions.
+- Extensions, and the `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

@@ -2,7 +2,7 @@
 //! whatever the provider. They are described to the front end when the
 //! connection opens, as a provider describes its own.
 
-use rumbo_frontend::{HostResult, Item};
+use rumbo_frontend::{Host, HostResult, Item};
 use rumbo_provider::{Choice, Function, Listing};
 use rumbo_session::{Session, Stamp, points, summarize};
 use serde_json::{Map, Value};
@@ -11,13 +11,17 @@ use crate::compaction::Summarizer;
 use crate::configuration::{Row, Section, written};
 use crate::harness::{Busy, Chosen, Harness, in_force};
 use crate::options::{self, configured, over, plain};
+use crate::processes;
+use crate::skills;
 use crate::source::Source;
 
 const CONFIG: &str = "config";
 const SYSTEM_SET: &str = "system-set";
 const SYSTEM_VALUES: &str = "system-values";
+const PROCESSES: &str = "processes";
 const QUIT: &str = "quit";
 const STATUS: &str = "status";
+const SKILLS: &str = "skills";
 const BRANCH: &str = "branch";
 const BRANCH_POINTS: &str = "branch-points";
 const COMPACT: &str = "compact";
@@ -41,12 +45,13 @@ const PROVIDER: &str = "provider";
 /// How much of a message of the person's a list of them shows.
 const LINE_CHARS: usize = 160;
 
-/// Whether the function `name` asks a provider, or a model, which can take
-/// long.
+/// Whether the function `name` asks a provider, a model, or the system,
+/// which can take long.
 pub(crate) fn slow(name: &str) -> bool {
     matches!(
         name,
-        COMPACT
+        PROCESSES
+            | COMPACT
             | SESSION_SET
             | SESSION_VALUES
             | PROVIDER_MODELS
@@ -105,6 +110,11 @@ pub(crate) fn offered() -> Vec<Function> {
             ..function(SYSTEM_VALUES, SYSTEM, "List the changes system-set takes")
         },
         function(
+            PROCESSES,
+            SYSTEM,
+            "Show this rumbo's processes, and the memory and processor time each uses",
+        ),
+        function(
             QUIT,
             SYSTEM,
             "Stop the provider and exit; a run in progress is cancelled",
@@ -113,6 +123,11 @@ pub(crate) fn offered() -> Vec<Function> {
             STATUS,
             SESSION,
             "Show the session, the model, and what the conversation has cost",
+        ),
+        function(
+            SKILLS,
+            SESSION,
+            "List the skills the model is told of here, and why one is left out",
         ),
         Function {
             params: vec![Choice {
@@ -357,6 +372,8 @@ impl Harness {
             SYSTEM_SET => self.system_set(given.needed("change"))?.into(),
             SYSTEM_VALUES => listed(self.configuration.settings()?).into(),
 
+            PROCESSES => processes::written(&self.processes().await?).into(),
+
             QUIT => {
                 self.handle.stop();
 
@@ -364,6 +381,7 @@ impl Harness {
             }
 
             STATUS => self.status()?.into(),
+            SKILLS => skills::find(&self.places()?.skills()).shown().into(),
             BRANCH => self.branch(given.get("point"))?,
             BRANCH_POINTS => self.branch_points()?,
             RENAME => self.rename(given.needed("title"))?.into(),

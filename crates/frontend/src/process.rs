@@ -45,6 +45,11 @@ pub fn start(command: &[String]) -> io::Result<(Process, Ends)> {
 }
 
 impl Process {
+    /// The system's id of the process, until it ends.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Waits for the front end to end, and returns its exit code. One the
     /// system stopped has none, and is told as a failure.
     pub async fn wait(mut self) -> i32 {

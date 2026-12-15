@@ -343,7 +343,9 @@ fn a_branch_is_a_session_with_a_copy_of_another_up_to_a_point() {
     let id = session.info().id;
 
     for objective in ["first", "second"] {
-        session.begin(&system(), objective, &[]).unwrap();
+        session
+            .begin(&system(), Vec::new(), objective, &[])
+            .unwrap();
         session.finish(&Ending::Done).unwrap();
     }
 
@@ -381,7 +383,7 @@ fn a_branch_is_a_session_with_a_copy_of_another_up_to_a_point() {
     // It goes on by itself, from the number it was left at.
     let opened = store.open(&branch.id).unwrap();
 
-    opened.begin(&system(), "instead", &[]).unwrap();
+    opened.begin(&system(), Vec::new(), "instead", &[]).unwrap();
 
     assert_eq!(lines(data.path(), &branch.id)[3]["seq"], 4);
 
@@ -483,7 +485,7 @@ async fn a_run_is_recorded_as_it_happens() {
     let id = session.info().id;
 
     let mut conversation = session
-        .begin(&system(), "say hi", &["notes.txt".to_string()])
+        .begin(&system(), Vec::new(), "say hi", &["notes.txt".to_string()])
         .unwrap();
 
     let answers = vec![
@@ -567,7 +569,9 @@ async fn a_run_is_recorded_as_it_happens() {
 
     // The same system prompt is not recorded again, and a run that
     // finished has nothing to continue.
-    session.begin(&system(), "and again", &[]).unwrap();
+    session
+        .begin(&system(), Vec::new(), "and again", &[])
+        .unwrap();
 
     assert_eq!(lines(data.path(), &id).last().unwrap()["kind"], "user");
     assert_eq!(lines(data.path(), &id).len(), 7);
@@ -575,7 +579,7 @@ async fn a_run_is_recorded_as_it_happens() {
     session.finish(&Ending::Done).unwrap();
 
     assert!(matches!(
-        session.resume(&system()),
+        session.resume(&system(), Vec::new()),
         Err(SessionError::NothingToResume)
     ));
 }
@@ -586,7 +590,9 @@ async fn a_run_that_was_stopped_is_resumed_where_it_stopped() {
     let store = Store::new(data.path());
     let session = Arc::new(store.create(new("/work", "")).unwrap());
 
-    let mut conversation = session.begin(&system(), "wait for it", &[]).unwrap();
+    let mut conversation = session
+        .begin(&system(), Vec::new(), "wait for it", &[])
+        .unwrap();
     let answers = vec![vec![call("1", r#"{"wait": true}"#), call("2", "{}")]];
     let ended = run(&session, &mut conversation, answers, Stopped::Cancelled).await;
 
@@ -603,7 +609,7 @@ async fn a_run_that_was_stopped_is_resumed_where_it_stopped() {
     drop(session);
 
     let session = Arc::new(store.open(&id).unwrap());
-    let mut conversation = session.resume(&system()).unwrap();
+    let mut conversation = session.resume(&system(), Vec::new()).unwrap();
     let last = conversation.messages().last().unwrap().clone();
 
     assert_eq!(last.role, Role::User);
@@ -639,7 +645,7 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
     let store = Store::new(data.path());
     let session = Arc::new(store.create(new("/work", "")).unwrap());
 
-    let mut conversation = session.begin(&system(), "say hi", &[]).unwrap();
+    let mut conversation = session.begin(&system(), Vec::new(), "say hi", &[]).unwrap();
 
     let answers = vec![
         vec![text("Let me see"), call("1", r#"{"word": "hi"}"#)],

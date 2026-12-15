@@ -14,6 +14,9 @@ pub struct Home {
     /// The directory the sessions and the plugins are kept under:
     /// `RUMBO_DATA`, or rumbo's directory.
     pub data: PathBuf,
+    /// The directory of the user's own guide and skills, which every
+    /// session is told of: `RUMBO_AMBIENT_DIR`, or rumbo's directory.
+    pub user: PathBuf,
 }
 
 impl Home {
@@ -31,7 +34,8 @@ impl Home {
 
         Ok(Self {
             config: named("RUMBO_CONFIG").map_or_else(|| dir.join("config.yaml"), PathBuf::from),
-            data: named("RUMBO_DATA").map_or(dir, PathBuf::from),
+            data: named("RUMBO_DATA").map_or_else(|| dir.clone(), PathBuf::from),
+            user: named("RUMBO_AMBIENT_DIR").map_or(dir, PathBuf::from),
         })
     }
 }

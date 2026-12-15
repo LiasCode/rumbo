@@ -535,8 +535,10 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
             "config",
             "system-set",
             "system-values",
+            "processes",
             "quit",
             "status",
+            "skills",
             "branch",
             "branch-points",
             "rename",
@@ -573,7 +575,9 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
     assert_eq!(answer["result"]["status"], "done");
 
     // What the run tells names its session from its first event.
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["type"], "context");
+    assert_eq!(events[0]["sections"], json!(["environment"]));
     assert!(
         events
             .iter()
@@ -581,14 +585,14 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
     );
 
     assert_eq!(
-        events[0]["text"],
+        texts(&events, "text")[0],
         "small {\"effort\":\"low\",\"verbose\":true} heard 1 messages, last: say hi\nplease\n\n[file given: notes.txt]"
     );
 
-    assert_eq!(events[1]["type"], "turn");
+    assert_eq!(events[2]["type"], "turn");
     assert_eq!(
         kinds(data.path(), &id),
-        ["system", "user", "assistant", "done"]
+        ["system", "context", "user", "assistant", "done"]
     );
 
     let info = Store::new(data.path()).session(&id).unwrap();
@@ -608,10 +612,10 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
         .collect();
 
     assert_eq!(history["result"]["session"], id.as_str());
-    assert_eq!(types, ["objective", "text", "turn", "ended"]);
-    assert_eq!(told[0]["files"], json!(["notes.txt"]));
-    assert_eq!(told[1]["text"], events[0]["text"]);
-    assert_eq!(told[3]["status"], "done");
+    assert_eq!(types, ["context", "objective", "text", "turn", "ended"]);
+    assert_eq!(told[1]["files"], json!(["notes.txt"]));
+    assert_eq!(told[2]["text"], events[1]["text"]);
+    assert_eq!(told[4]["status"], "done");
 
     let (asked, _) = front.ask(4, "recall", json!({})).await;
 
@@ -650,7 +654,7 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
 
     let (history, _) = front.ask(1, "history", json!({})).await;
 
-    assert_eq!(history["result"]["events"].as_array().unwrap().len(), 4);
+    assert_eq!(history["result"]["events"].as_array().unwrap().len(), 5);
 
     let (answer, events) = front.ask(2, "run", json!({"objective": "and again"})).await;
 
@@ -658,12 +662,7 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
         answer["result"],
         json!({"status": "done", "session": id.as_str()})
     );
-    assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("heard 3 messages, last: and again")
-    );
+    assert!(texts(&events, "text")[0].contains("heard 3 messages, last: and again"));
 
     front.close().await;
 }
@@ -694,22 +693,21 @@ async fn a_run_that_was_cancelled_is_continued_where_it_stopped() {
     let id = answer["result"]["session"].as_str().unwrap().to_string();
 
     assert_eq!(answer["result"]["status"], "cancelled");
-    assert_eq!(kinds(data.path(), &id), ["system", "user", "cancelled"]);
+    assert_eq!(
+        kinds(data.path(), &id),
+        ["system", "context", "user", "cancelled"]
+    );
 
     let (answer, events) = front.ask(3, "run", json!({"resume": true})).await;
 
     assert_eq!(answer["result"]["status"], "done");
-    assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("last: [harness] The run was interrupted")
-    );
+    assert!(texts(&events, "text")[0].contains("last: [harness] The run was interrupted"));
 
     assert_eq!(
         kinds(data.path(), &id),
         [
             "system",
+            "context",
             "user",
             "cancelled",
             "harness",
@@ -752,17 +750,15 @@ async fn a_run_uses_what_it_chooses_over_what_is_in_force() {
     let id = answer["result"]["session"].as_str().unwrap().to_string();
 
     assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
+        texts(&events, "text")[0]
             .starts_with("big {\"effort\":\"high\",\"verbose\":true} heard 1 messages")
     );
 
     // The answer is kept with what it was asked with.
     let entries = Store::new(data.path()).entries(&id).unwrap();
 
-    let rumbo_session::Record::Assistant(answer) = &entries[2].record else {
-        panic!("the third entry is not the answer");
+    let rumbo_session::Record::Assistant(answer) = &entries[3].record else {
+        panic!("the fourth entry is not the answer");
     };
 
     assert_eq!(
@@ -819,20 +815,26 @@ async fn what_a_person_says_to_a_run_is_kept_before_it_is_answered() {
 
     assert_eq!(steered["result"], json!({}));
     assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
+        texts(&events, "text")[0]
             .contains("heard 3 messages, last: in English\n\n[file given: a.png]")
     );
 
     assert_eq!(
         kinds(data.path(), &id),
-        ["system", "user", "assistant", "steer", "assistant", "done"]
+        [
+            "system",
+            "context",
+            "user",
+            "assistant",
+            "steer",
+            "assistant",
+            "done"
+        ]
     );
 
     let (history, _) = front.ask(4, "history", json!({})).await;
 
-    let steer = &history["result"]["events"][3];
+    let steer = &history["result"]["events"][4];
 
     assert_eq!(steer["type"], "steer");
     assert_eq!(steer["text"], "in English");
@@ -874,9 +876,7 @@ async fn the_options_the_provider_is_configured_with_are_under_those_chosen() {
     let id = answer["result"]["session"].as_str().unwrap().to_string();
 
     assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
+        texts(&events, "text")[0]
             .starts_with("small {\"effort\":\"medium\",\"verbose\":true} heard")
     );
 
@@ -889,10 +889,7 @@ async fn the_options_the_provider_is_configured_with_are_under_those_chosen() {
         .await;
 
     assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("small {\"effort\":\"high\",\"verbose\":true} heard")
+        texts(&events, "text")[0].starts_with("small {\"effort\":\"high\",\"verbose\":true} heard")
     );
 
     // The session keeps what was chosen for it, not what the provider is
@@ -953,7 +950,7 @@ async fn a_harness_that_is_stopped_from_outside_leaves_its_run_cancelled() {
 
     assert_eq!(
         kinds(data.path(), &sessions[0].id),
-        ["system", "user", "cancelled"]
+        ["system", "context", "user", "cancelled"]
     );
 }
 
@@ -1017,12 +1014,7 @@ async fn a_session_keeps_the_provider_and_the_options_a_person_chooses() {
     let (answer, events) = front.ask(4, "run", json!({"objective": "go"})).await;
     let id = answer["result"]["session"].as_str().unwrap().to_string();
 
-    assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("small {\"effort\":\"high\"} heard 1 messages")
-    );
+    assert!(texts(&events, "text")[0].starts_with("small {\"effort\":\"high\"} heard 1 messages"));
 
     let kept = || {
         let info = Store::new(data.path()).session(&id).unwrap();
@@ -1076,12 +1068,7 @@ async fn a_session_keeps_the_provider_and_the_options_a_person_chooses() {
     // The conversation goes on with it, and so does the next harness.
     let (_, events) = front.ask(8, "run", json!({"objective": "again"})).await;
 
-    assert!(
-        events[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("big  heard 3 messages")
-    );
+    assert!(texts(&events, "text")[0].starts_with("big  heard 3 messages"));
 
     front.close().await;
 
@@ -1250,6 +1237,7 @@ async fn a_conversation_that_fills_the_context_is_replaced_by_a_summary() {
         kinds(data.path(), &id),
         [
             "system",
+            "context",
             "user",
             "assistant",
             "done",
@@ -1317,6 +1305,72 @@ async fn a_request_that_does_not_fit_is_sent_again_after_a_summary() {
             .unwrap()
             .starts_with("the request does not fit in the model's context even at its start")
     );
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn the_model_is_told_of_the_guides_and_the_skills_once() {
+    let data = tempfile::tempdir().unwrap();
+    let work = data.path().join("work");
+    let skill = data.path().join("user").join("skills").join("review");
+
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(work.join("AGENTS.md"), "Use tabs.").unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: How to review\n---\n",
+    )
+    .unwrap();
+
+    let with_user = Settings {
+        user: Some(data.path().join("user")),
+        ..settings(data.path(), None, "small")
+    };
+
+    let mut front = start(with_user, 0).await;
+    let shown = front.call(1, "skills", json!({})).await.unwrap();
+
+    assert!(
+        shown["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("the model is told of these skills:\n  review: How to review\n")
+    );
+
+    let sections = |events: &[Value]| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|event| event["type"] == "context")
+            .map(|event| event["sections"].clone())
+            .collect()
+    };
+
+    let (answer, events) = front.ask(2, "run", json!({"objective": "go"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        sections(&events),
+        [json!(["environment", "instructions", "skills"])]
+    );
+
+    let state = Store::new(data.path()).entries(&id).unwrap();
+    let state = rumbo_session::build(&state);
+
+    assert!(state.sections[1].text.ends_with("AGENTS.md]\nUse tabs."));
+    assert!(state.sections[2].text.contains("\nreview: How to review"));
+
+    // What stays as it was is not told again, and what is gone is.
+    let (_, events) = front.ask(3, "run", json!({"objective": "go on"})).await;
+
+    assert!(sections(&events).is_empty());
+
+    std::fs::remove_file(work.join("AGENTS.md")).unwrap();
+
+    let (_, events) = front.ask(4, "run", json!({"objective": "more"})).await;
+
+    assert_eq!(sections(&events), [json!(["instructions"])]);
 
     front.close().await;
 }
@@ -1448,7 +1502,7 @@ async fn a_session_is_branched_before_a_message_also_while_a_run_works() {
 
     assert_eq!(
         kinds(data.path(), branch),
-        ["system", "user", "assistant", "done"]
+        ["system", "context", "user", "assistant", "done"]
     );
     assert!(
         before["text"]
@@ -1484,7 +1538,7 @@ async fn a_session_is_branched_before_a_message_also_while_a_run_works() {
     let (answer, events) = front.until(6).await;
 
     assert_eq!(answer["result"]["status"], "done");
-    assert!(events[0]["text"].as_str().unwrap().starts_with("small "));
+    assert!(texts(&events, "text")[0].starts_with("small "));
 
     // Once it ended the session can be branched as it is.
     assert!(front.call(11, "branch", json!({})).await.is_ok());
@@ -1660,7 +1714,7 @@ async fn what_is_set_for_a_provider_is_shown_tried_and_kept() {
 
     assert_eq!(answer["result"]["status"], "done");
     assert_eq!(
-        events[0]["text"],
+        texts(&events, "text")[0],
         "big {\"budget\":300,\"effort\":\"low\",\"verbose\":true} heard 1 messages, last: go"
     );
 

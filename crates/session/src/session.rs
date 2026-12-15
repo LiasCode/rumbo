@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use rumbo_core::{Conversation, Said};
 use serde_json::Value;
 
-use crate::entry::{Entry, Note, NoteKind, Record, System};
+use crate::entry::{Context, Entry, Note, NoteKind, Record, Section, System};
 use crate::store::{self, ENTRIES_FILE, Info, SessionError, read_entries};
 use crate::transcript::{RESUMED, State, build};
 use crate::{clock, os};
@@ -161,14 +161,16 @@ impl Session {
 
     /// Starts a run on what a person asked, and the files they gave with
     /// it, and returns the conversation the model is to answer. `system` is
-    /// what the model is sent with it, which is recorded when it changed.
+    /// what the model is sent with it, which is recorded when it changed,
+    /// and `changed` the ambient context the model is told of before.
     pub fn begin(
         &self,
         system: &System,
+        changed: Vec<Section>,
         text: &str,
         files: &[String],
     ) -> Result<Conversation, SessionError> {
-        self.prepare(system)?;
+        self.prepare(system, changed)?;
 
         self.append(Record::User(Said {
             text: text.to_string(),
@@ -182,12 +184,16 @@ impl Session {
     /// Continues the session's last run, which ended by failure, by cancel,
     /// or with its process, and returns the conversation the model is to
     /// answer. A session whose last run finished has nothing to continue.
-    pub fn resume(&self, system: &System) -> Result<Conversation, SessionError> {
+    pub fn resume(
+        &self,
+        system: &System,
+        changed: Vec<Section>,
+    ) -> Result<Conversation, SessionError> {
         if !self.state()?.unfinished {
             return Err(SessionError::NothingToResume);
         }
 
-        self.prepare(system)?;
+        self.prepare(system, changed)?;
 
         self.append(Record::Harness(RESUMED.into()))?;
 
@@ -216,10 +222,14 @@ impl Session {
     }
 
     /// Records the system prompt and the tools when they are not the ones
-    /// the session has.
-    fn prepare(&self, system: &System) -> Result<(), SessionError> {
+    /// the session has, and the ambient context that changed.
+    fn prepare(&self, system: &System, changed: Vec<Section>) -> Result<(), SessionError> {
         if self.state()?.system != *system {
             self.append(Record::System(system.clone()))?;
+        }
+
+        if !changed.is_empty() {
+            self.append(Record::Context(Context { sections: changed }))?;
         }
 
         Ok(())

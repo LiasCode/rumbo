@@ -278,7 +278,18 @@ impl Shared {
                 None => missing("this host keeps nothing to recall"),
             },
 
-            Some(wire::PROCESSES) => missing("this host does not say what its processes use"),
+            Some(wire::PROCESSES) => {
+                if let Some(id) = message.id {
+                    let host = host.clone();
+
+                    self.later(id, active, async move {
+                        let processes = host.processes().await?;
+
+                        Ok(wire::ProcessesResult { processes })
+                    });
+                }
+            }
+
             Some(method) => missing(&format!("unknown method: {method}")),
         }
     }

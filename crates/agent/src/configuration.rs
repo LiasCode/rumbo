@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rumbo_provider::{Diagnostics, Listing};
@@ -53,6 +54,12 @@ pub trait Configuration: Send + Sync {
     /// The limits of the runs that start now.
     fn limits(&self) -> Result<Limits, String> {
         Ok(Limits::default())
+    }
+
+    /// The directories of the skills that come with what the user has, such
+    /// as the plugins, besides their own.
+    fn skills(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
     }
 
     /// Changes the system setting `name`, where an empty value gives it

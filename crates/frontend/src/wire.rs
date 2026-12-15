@@ -1,6 +1,7 @@
 //! What travels between the host and a front end, as
 //! `docs/frontend-protocol.md` specifies it.
 
+use std::fmt;
 use std::time::Duration;
 
 use rumbo_provider::{Description, Function, Usage};
@@ -150,6 +151,55 @@ pub(crate) struct Invoke {
     /// Which extension's, when the target is one.
     #[serde(default)]
     pub extension: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProcessesResult {
+    pub processes: Vec<ProcessUse>,
+}
+
+/// A process of the host, and what it uses of the machine.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProcessUse {
+    pub pid: u32,
+    /// The process that started it.
+    pub parent: u32,
+    pub role: ProcessRole,
+    /// Which provider it is of, when it is of one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The name of its program, without its arguments.
+    pub command: String,
+    /// What it holds in memory, in bytes.
+    pub memory: u64,
+    /// The processor time it has used since it started, in seconds.
+    pub cpu: f64,
+}
+
+/// What a process is to the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessRole {
+    Host,
+    /// The front end, when the host started it.
+    Frontend,
+    Provider,
+    /// What the model left running.
+    Background,
+    /// Anything else the host started, such as the command a tool runs.
+    Command,
+}
+
+impl fmt::Display for ProcessRole {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Host => "host",
+            Self::Frontend => "frontend",
+            Self::Provider => "provider",
+            Self::Background => "background",
+            Self::Command => "command",
+        })
+    }
 }
 
 /// A question for the person, from the function of an `invoke`, or from a

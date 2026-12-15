@@ -172,7 +172,8 @@ The agent layer (`crates/agent`) is the harness: the layers put together.
 It is the host of one front end, and runs the loop in a session, with a
 provider, for whoever is at the other end of the connection. Each layer
 under it knows its own part; this is the only one that knows they are
-parts of one thing, and it adds nothing of its own to what a run does.
+parts of one thing. To what a run does it adds two things: what the model
+is told without asking, and the summary of a conversation that got long.
 
 **Harness** (`harness.rs`). What the host does for its front end. A run
 starts from what the session's entries add up to, with what it was asked
@@ -186,6 +187,14 @@ is a process, nor where anything chosen is kept. It asks each time, so what
 is changed applies to the run after it. The options a request takes are laid
 one over another (`options.rs`): those the provider's configuration sets,
 then those chosen for the session, then those a run chooses for itself.
+
+**Ambient context** (`ambient.rs`, `skills.rs`). What the model is told
+before what it is asked: where it works, the person's standing
+instructions, and the skills there are. It is little, since it is paid for
+on every request and the model finds out the rest with its tools. It is
+recorded in the session as any other thing the model is told, and a run
+adds only the sections that changed since, so a project that stays as it is
+costs nothing more.
 
 **Compaction** (`compaction.rs`). What keeps a conversation within the
 model's context: the loop's `Compactor`. When the context is nearly full
@@ -202,6 +211,10 @@ also when its provider is not the session's any more. What is set for every
 session, the settings of rumbo itself and those of each provider, is shown
 and changed here, too. Only a provider knows its settings, so it is started
 to say them, and a change is tried on it before it is kept.
+
+**Processes** (`processes.rs`). What the harness and the programs it
+started use of the machine, for a front end that shows several sessions to
+say what each costs.
 
 **Followers** (`followers.rs`, `told.rs`). The loop reports to one
 observer, and a run has two that follow it: the recorder of its session
@@ -237,7 +250,7 @@ is told.
 front end are programs rumbo starts, found by name: the one the user
 registered with its command, or the one a plugin brings, with what the user
 chose for it over what it comes with. A plugin is a directory whose manifest
-says the programs it brings.
+says the programs it brings; it can bring skills, too.
 
 **Start** (`start.rs`). What a start uses: the session it
 continues, its provider with the model and the options chosen, and the
@@ -298,6 +311,9 @@ and a file beside them on Windows, where a locked file cannot be read by
 anyone else (`crates/session/src/os.rs`); how a directory is held, with a
 file in it on Windows, which cannot lock one (`crates/files/src/lib.rs`);
 and how the system asks the program to end (`crates/cli/src/signals.rs`).
+What the processes of the harness use is asked of `ps`, which Windows does
+not have, so there the harness says that it cannot tell
+(`crates/agent/src/processes.rs`).
 
 ## Rules the design depends on
 
@@ -376,7 +392,9 @@ stays there. A front end that shows several sessions starts a harness for
 each.
 
 **What the user chose is read in one place.** Only the program reads the
-configuration file, the environment, and the command line. Each layer
+configuration file, the environment, and the command line. The person's
+instructions and skills are no configuration: the harness reads them for
+the model, in the directories the program gives it. Each layer
 under it is given what it needs, so none of them behaves differently for
 something it found by itself. What cannot be what was meant, a key nobody
 knows or an option the provider does not have, stops rumbo before a front

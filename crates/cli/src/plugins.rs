@@ -13,6 +13,9 @@ use crate::home::Home;
 /// The file at a plugin's root that says what it brings.
 const MANIFEST: &str = "plugin.yaml";
 
+/// The directory at a plugin's root that holds its skills.
+const SKILLS: &str = "skills";
+
 /// In a command of a manifest, the directory the plugin is in, wherever it
 /// was added from.
 const PLUGIN: &str = "{plugin}";
@@ -116,6 +119,20 @@ pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String
     }
 
     Ok(names)
+}
+
+/// The directories of the skills the plugins bring, whether a plugin has
+/// any or not.
+pub fn skills(config: &Config, home: &Home) -> Vec<PathBuf> {
+    config
+        .plugins
+        .iter()
+        .map(|(plugin, added)| {
+            let source = added.as_ref().and_then(|added| added.source.as_deref());
+
+            dir(home, plugin, source).join(SKILLS)
+        })
+        .collect()
 }
 
 /// Where a plugin is, and the programs of a kind it brings, as its manifest

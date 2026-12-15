@@ -24,6 +24,6 @@ pub use process::{Ends, Process, start};
 pub use run::Run;
 pub use teller::Teller;
 pub use wire::{
-    Attached, Described, History, HostResult, Item, Past, RunParams, SOURCE_HOST, SOURCE_PROVIDER,
-    State, Status, VERSION,
+    Attached, Described, History, HostResult, Item, Past, ProcessRole, ProcessUse, RunParams,
+    SOURCE_HOST, SOURCE_PROVIDER, State, Status, VERSION,
 };

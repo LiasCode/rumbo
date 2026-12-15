@@ -81,9 +81,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The conversation comes from the entries of the session, with what
     // starts this run added to them: the task, or that it goes on.
     let mut conversation = if task.is_empty() {
-        session.resume(&system)?
+        session.resume(&system, Vec::new())?
     } else {
-        session.begin(&system, task, &[])?
+        session.begin(&system, Vec::new(), task, &[])?
     };
 
     let cancel = CancellationToken::new();

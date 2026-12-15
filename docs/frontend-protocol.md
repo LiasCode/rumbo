@@ -15,17 +15,14 @@ the session, the tools, and the loop, and shows nothing itself.
 The host's side of it is the `rumbo-frontend` crate
 ([crates/frontend](../crates/frontend)); the host is the harness, the
 `rumbo-agent` crate ([crates/agent](../crates/agent)), and `rumbo` is the
-program that starts it ([crates/cli](../crates/cli)). Together they do not
-do yet all that this document says of the host. Of the front ends of its own
-rumbo has `plain`, which a start uses when no other is chosen, and not
-`tui`; `plain` is part of the program, so there is no `rumbo attach`. The
-host does not say what its processes use, so `processes` is not found.
-It starts no extensions, so an `invoke` of one is an error. It has no
-ambient context, though a history tells the one a session already holds.
-And of the [functions of the host](#functions-of-the-host) it has those of the system but `processes`, those of the session but `skills`,
-and those of the providers, and none of the extensions.
-`system-set` refuses `computer`, which it does nothing with yet, and
-`config` says so of it.
+program that starts it ([crates/cli](../crates/cli)). They do all that this
+document says of the host but for the **extensions**, which this rumbo does
+not start yet: `describe` names none, an `invoke` of one is an error, no
+process or `log` event is of one, and the functions of the `extension`
+group are not among the [functions of the host](#functions-of-the-host).
+`system-set` refuses `computer`, the setting of a tool that is not there
+yet, and `config` says so of it. And what is chosen for a front end is set
+in `config.yaml`, since there is no `rumbo frontend set` yet.
 
 ## Transport
 

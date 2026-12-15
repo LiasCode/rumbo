@@ -16,10 +16,13 @@ rumbo-provider.workspace = true
 rumbo-session.workspace = true
 
 async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-std", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["io-std", "macros", "sync"] }

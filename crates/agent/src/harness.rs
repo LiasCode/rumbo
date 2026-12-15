@@ -8,7 +8,7 @@ use rumbo_core::tools::Tools;
 use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT, Tool};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
-    Invocation, Owner, Run, RunParams, SOURCE_PROVIDER, State, Work,
+    Invocation, Owner, ProcessRole, ProcessUse, Run, RunParams, SOURCE_PROVIDER, State, Work,
 };
 use rumbo_provider::{Diagnostics, Dialog, ProviderError, ProviderModel, RETRY_WAITS};
 use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, System, history};
@@ -16,11 +16,13 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::ambient::{self, Places};
 use crate::compaction::Summarizer;
 use crate::configuration::Configuration;
 use crate::followers::Followers;
 use crate::functions::{self, words};
 use crate::options::{configured, over};
+use crate::processes::{self, Started};
 use crate::source::Source;
 use crate::told;
 
@@ -37,6 +39,9 @@ pub struct Settings {
     pub data: PathBuf,
     /// The directory a new session works in, which is its root.
     pub dir: PathBuf,
+    /// The directory of the user's own guide and skills, which apply to
+    /// every session.
+    pub user: Option<PathBuf>,
     /// The session to continue. Without one, the first run makes one.
     pub session: Option<String>,
     /// The provider the session uses, by its name.
@@ -59,6 +64,9 @@ pub struct Settings {
     pub resume: bool,
     /// What the user chose for the front end, whose meaning is its own.
     pub frontend: Option<Value>,
+    /// The process of the front end, when whoever starts the harness
+    /// started it too.
+    pub frontend_pid: Option<u32>,
 }
 
 /// Why a harness could not start, or ended badly.
@@ -180,7 +188,10 @@ where
             tools: offered.iter().map(|tool| tool.def()).collect(),
         },
         tools: offered,
+        shared: tools,
+        frontend_pid: settings.frontend_pid,
         dir,
+        user: settings.user,
     });
 
     let served = connection.serve(harness.clone()).await;
@@ -193,7 +204,7 @@ where
         source.close().await;
     }
 
-    tools.close();
+    harness.shared.close();
 
     Ok(served?)
 }
@@ -215,7 +226,11 @@ pub(crate) struct Harness {
     /// What the model is sent besides the conversation.
     system: System,
     tools: Vec<Arc<dyn Tool>>,
+    /// What the tools share, such as the processes the model left running.
+    shared: Tools,
+    frontend_pid: Option<u32>,
     pub dir: PathBuf,
+    user: Option<PathBuf>,
 }
 
 /// What a person can change while the harness works, as it is now. A run
@@ -335,6 +350,15 @@ impl Harness {
         }
     }
 
+    /// Where what the model is told without asking is looked for.
+    pub fn places(&self) -> Result<Places, String> {
+        Ok(Places {
+            dir: self.dir.clone(),
+            user: self.user.clone(),
+            brought: self.configuration.skills()?,
+        })
+    }
+
     /// The provider called `name`, or the session's, with its name. The
     /// same one answers until the session uses another.
     pub fn source(&self, name: Option<&str>) -> Result<(String, Arc<dyn Source>), String> {
@@ -428,6 +452,7 @@ impl Host for Harness {
         };
 
         let config = self.configuration.provider(&chosen.provider)?.config;
+        let places = self.places()?;
         let (_, provider) = self.source(Some(&chosen.provider))?;
         let session = self.session_for(&params).map_err(words)?;
 
@@ -446,11 +471,23 @@ impl Host for Harness {
             // how a front end learns the id of a new one.
             run.attach(&id);
 
-            let begun = if params.resume {
-                session.resume(&system)
-            } else {
-                session.begin(&system, &params.objective, &params.files)
-            };
+            let teller = run.teller(&id);
+
+            let begun = session.state().and_then(|state| {
+                let changed = ambient::changes(ambient::sections(&places), &state.sections);
+
+                if !changed.is_empty() {
+                    let names = changed.iter().map(|section| section.name.clone()).collect();
+
+                    teller.context(names);
+                }
+
+                if params.resume {
+                    session.resume(&system, changed)
+                } else {
+                    session.begin(&system, changed, &params.objective, &params.files)
+                }
+            });
 
             let mut conversation = match begun {
                 Ok(conversation) => conversation,
@@ -492,7 +529,7 @@ impl Host for Harness {
                 provider: provider.clone(),
                 stamp: stamp.clone(),
                 compact_at: limits.compact_at,
-                teller: run.teller(&id),
+                teller,
             };
 
             let agent_loop = Loop {
@@ -568,6 +605,31 @@ impl Host for Harness {
             .invoke(&call.name, call.params.as_deref(), dialog)
             .await
             .map_err(words)
+    }
+
+    async fn processes(&self) -> Result<Vec<ProcessUse>, String> {
+        let mut started = HashMap::new();
+
+        for group in self.shared.background() {
+            started.insert(group, Started::of(ProcessRole::Background));
+        }
+
+        for (name, source) in &self.now().sources {
+            for pid in source.pids() {
+                let provider = Started {
+                    role: ProcessRole::Provider,
+                    name: Some(name.clone()),
+                };
+
+                started.insert(pid, provider);
+            }
+        }
+
+        if let Some(pid) = self.frontend_pid {
+            started.insert(pid, Started::of(ProcessRole::Frontend));
+        }
+
+        processes::now(&started).await
     }
 
     fn slow(&self, name: &str) -> bool {

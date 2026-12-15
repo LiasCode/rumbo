@@ -101,6 +101,10 @@ impl Jobs {
         lock(&self.groups).push(group);
     }
 
+    pub fn groups(&self) -> Vec<u32> {
+        lock(&self.groups).clone()
+    }
+
     pub fn stop_all(&self) {
         // A group that already ended is not there to stop, which is fine.
         for group in lock(&self.groups).drain(..) {

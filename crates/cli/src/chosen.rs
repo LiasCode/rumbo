@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rumbo_agent::{CONFIG_FILE, Change, Configuration, Limits, Row, Section, Set, Source};
@@ -8,7 +9,7 @@ use crate::config::{Config, Text};
 use crate::edit::{self, Edit};
 use crate::error::Error;
 use crate::home::Home;
-use crate::plugins::Kind;
+use crate::plugins::{self, Kind};
 use crate::programs::{self, Program};
 use crate::system;
 
@@ -149,6 +150,10 @@ impl Configuration for Chosen {
 
     fn limits(&self) -> Result<Limits, String> {
         system::limits(&self.read()?.system).map_err(words)
+    }
+
+    fn skills(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(plugins::skills(&self.read()?, &self.home))
     }
 
     fn set(&self, name: &str, value: &str) -> Result<String, String> {

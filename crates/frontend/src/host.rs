@@ -8,7 +8,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::run::Run;
-use crate::wire::{Described, History, HostResult, RunParams};
+use crate::wire::{Described, History, HostResult, ProcessUse, RunParams};
 
 /// The work of a run that was accepted, which ends when the run does.
 pub type Work = Pin<Box<dyn Future<Output = Finished> + Send>>;
@@ -74,6 +74,12 @@ pub trait Host: Send + Sync {
     /// read, so what it changes holds for the requests after it.
     fn slow(&self, _name: &str) -> bool {
         false
+    }
+
+    /// Says which processes the host has running, and what each uses of the
+    /// machine. It is answered in the background.
+    async fn processes(&self) -> Result<Vec<ProcessUse>, String> {
+        Err("this host does not say what its processes use".to_string())
     }
 
     /// Tells what the host's session holds, or nothing when the host keeps

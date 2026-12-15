@@ -797,12 +797,7 @@ async fn a_function_of_a_provider_talks_with_the_person_while_it_works() {
 async fn what_the_host_does_not_have_is_not_found() {
     let mut session = serve(ends_with(Ok(()))).await;
 
-    for (id, method) in [
-        (1, "history"),
-        (2, "recall"),
-        (3, "processes"),
-        (4, "dance"),
-    ] {
+    for (id, method) in [(1, "history"), (2, "recall"), (3, "dance")] {
         session
             .front
             .send(json!({"id": id, "method": method, "params": {}}))

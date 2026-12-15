@@ -46,6 +46,13 @@ impl Tools {
         ]
     }
 
+    /// The process groups the model started in the background, each by the
+    /// system's id of the process that leads it. One that ended is still
+    /// among them.
+    pub fn background(&self) -> Vec<u32> {
+        self.state.jobs.groups()
+    }
+
     /// Stops the processes the model started in the background and removes
     /// the files the tools saved, which those processes wrote to. It happens
     /// by itself once the set and its tools are dropped.

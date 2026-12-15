@@ -144,6 +144,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
     let settings = Settings {
         data: home.data.clone(),
         dir,
+        user: Some(home.user.clone()),
         session: session.map(|session| session.id),
         provider: name,
         model,
@@ -158,6 +159,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
             Some(Frontend::Program(program)) => program.config.clone(),
             None => None,
         },
+        frontend_pid: None,
     };
 
     Ok(Start {

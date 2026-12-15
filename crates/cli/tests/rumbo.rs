@@ -56,6 +56,7 @@ impl Home {
             .env("RUMBO_HOME", self.path())
             .env_remove("RUMBO_CONFIG")
             .env_remove("RUMBO_DATA")
+            .env_remove("RUMBO_AMBIENT_DIR")
             .stdin(Stdio::null());
 
         command
@@ -288,8 +289,9 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
     let id = answer["result"]["session"].as_str().unwrap().to_string();
 
     assert_eq!(answer["result"]["status"], "done");
-    assert_eq!(events[0]["text"], "Hello.");
-    assert_eq!(events[1]["type"], "turn");
+    assert_eq!(events[0]["type"], "context");
+    assert_eq!(events[1]["text"], "Hello.");
+    assert_eq!(events[2]["type"], "turn");
     assert_eq!(front.close().await, Some(0));
 
     // The provider is started with its configuration, and each request
@@ -827,6 +829,42 @@ async fn rumbo_starts_the_front_end_chosen_and_ends_as_it_does() {
     );
 }
 
+// Windows has no ps to ask.
+#[cfg(unix)]
+#[tokio::test]
+async fn rumbo_says_what_its_processes_use() {
+    let home = Home::new(&with_canned("HOME"));
+
+    replies(home.path(), "canned", &["Hello."]);
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+
+    // The provider is started by the first thing that needs it.
+    front.ask(1, "describe", json!({})).await;
+
+    let (answer, _) = front.ask(2, "processes", json!({})).await;
+    let processes = answer["result"]["processes"].as_array().unwrap();
+    let (host, provider) = (&processes[0], &processes[1]);
+
+    assert_eq!(host["role"], "host");
+    assert!(host["memory"].as_u64().unwrap() > 0);
+    assert_eq!(provider["role"], "provider");
+    assert_eq!(provider["name"], "canned");
+    assert_eq!(provider["parent"], host["pid"]);
+
+    let (shown, _) = front
+        .ask(3, "invoke", json!({"target": "host", "name": "processes"}))
+        .await;
+
+    let shown = shown["result"]["text"].as_str().unwrap();
+
+    assert!(
+        shown.contains("\n") && shown.contains("  provider canned"),
+        "{shown}"
+    );
+    assert_eq!(front.close().await, Some(0));
+}
+
 #[tokio::test]
 async fn rumbo_comes_with_a_front_end_for_pipes_and_scripts() {
     let home = Home::new(&with_canned("HOME"));
@@ -842,14 +880,16 @@ async fn rumbo_comes_with_a_front_end_for_pipes_and_scripts() {
     assert_eq!(out, "Hello.\n");
 
     let id = status
-        .strip_prefix("session: ")
+        .strip_prefix("context: environment\nsession: ")
         .and_then(|rest| rest.split_once('\n'))
         .map(|(id, _)| id.to_string())
         .expect(&status);
 
     assert_eq!(
         status,
-        format!("session: {id}\ntokens: 7 in, 0 cached, 1 out\ncontext 8 tokens\n")
+        format!(
+            "context: environment\nsession: {id}\ntokens: 7 in, 0 cached, 1 out\ncontext 8 tokens\n"
+        )
     );
 
     // What is piped in is the objective, here of the session's next run.

@@ -26,8 +26,18 @@ struct State {
     /// The processes no request is using.
     idle: Vec<Process>,
     closed: bool,
+    /// The system's ids of the processes there are, idle or not.
+    pids: Vec<u32>,
     /// What the first process said of the provider.
     said: Option<Said>,
+}
+
+impl State {
+    /// Leaves out a process that is let go: the system can give its id to
+    /// another.
+    fn forget(&mut self, process: &Process) {
+        self.pids.retain(|pid| Some(*pid) != process.pid());
+    }
 }
 
 struct Said {
@@ -91,6 +101,11 @@ impl Pool {
         lease.process().invoke(name, params, dialog).await
     }
 
+    /// The system's ids of the provider's processes.
+    pub fn pids(&self) -> Vec<u32> {
+        self.state().pids.clone()
+    }
+
     /// Stops the idle processes now, and the busy ones when their request
     /// ends.
     pub async fn close(&self) {
@@ -98,6 +113,7 @@ impl Pool {
             let mut state = self.state();
 
             state.closed = true;
+            state.pids.clear();
 
             std::mem::take(&mut state.idle)
         };
@@ -120,10 +136,16 @@ impl Pool {
         )
         .await?;
 
-        self.state().said.get_or_insert_with(|| Said {
-            description: process.description().clone(),
-            config: process.config().cloned(),
-        });
+        {
+            let mut state = self.state();
+
+            state.pids.extend(process.pid());
+
+            state.said.get_or_insert_with(|| Said {
+                description: process.description().clone(),
+                config: process.config().cloned(),
+            });
+        }
 
         Ok(Lease::of(self, process))
     }
@@ -143,6 +165,8 @@ impl Pool {
             if !process.exited() {
                 return Ok(Some(process));
             }
+
+            state.forget(&process);
         }
 
         Ok(None)
@@ -155,6 +179,8 @@ impl Pool {
 
         if !state.closed && !process.exited() {
             state.idle.push(process);
+        } else {
+            state.forget(&process);
         }
     }
 

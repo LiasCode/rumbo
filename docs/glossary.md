@@ -85,6 +85,19 @@ person asks. The session keeps it as an entry, and all that was before it.
 **Cache miss.** A request that read less from the provider's cache than
 the ones before it had left there, so the same tokens were paid for again.
 
+**Ambient context.** What the model is told without asking: where it
+works, the person's instructions, and the skills there are. Each of these
+is a section, sent when it changed.
+
+**Instructions.** What a person always wants done their way, written in an
+`AGENTS.md`, or else a `CLAUDE.md`: one of their own, in rumbo's directory,
+for every session, and one in the session's directory.
+
+**Skill.** What a person wrote down about one kind of task: a directory
+with a `SKILL.md` that says what it is for. The model is told only that,
+and reads the rest when a task needs it. It comes with a plugin, is the
+user's own, or is the project's, in `.agents/skills`.
+
 **History.** What a session holds, told as its runs told it while they
 worked.
 
@@ -112,8 +125,8 @@ else is chosen.
 **Setting.** A value chosen for rumbo itself, such as the provider a new
 session starts with.
 
-**Plugin.** A directory that brings programs rumbo has kinds of, all at
-once, named in its manifest. What it brings is there without being
+**Plugin.** A directory that brings programs rumbo has kinds of, named in
+its manifest, and skills, all at once. What it brings is there without being
 registered, and what the user chooses for it goes over what it comes with.
 
 **Objective.** What a person asks a run for, in their words, with the paths

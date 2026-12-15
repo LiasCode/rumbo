@@ -8,13 +8,16 @@
 //! host: the one it is told to continue, or a new one, which its first run
 //! makes.
 
+mod ambient;
 mod compaction;
 mod configuration;
 mod followers;
 mod functions;
 mod harness;
 pub mod options;
+mod processes;
 mod providers;
+mod skills;
 mod source;
 mod told;
 

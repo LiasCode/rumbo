@@ -31,6 +31,11 @@ pub trait Source: Provider {
         dialog: Arc<dyn Dialog>,
     ) -> Result<Box<RawValue>, ProviderError>;
 
+    /// The system's ids of the processes the provider is, when it is any.
+    fn pids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// Stops the provider, when the harness is done with it.
     async fn close(&self);
 }
@@ -58,6 +63,10 @@ impl Source for Pool {
         dialog: Arc<dyn Dialog>,
     ) -> Result<Box<RawValue>, ProviderError> {
         Pool::invoke(self, name, params, dialog).await
+    }
+
+    fn pids(&self) -> Vec<u32> {
+        Pool::pids(self)
     }
 
     async fn close(&self) {

@@ -33,7 +33,7 @@ pub async fn launch(flags: Flags) -> Result<i32, Error> {
 /// Starts a front end that is a program of its own, and is its host.
 async fn attached(
     frontend: &Program,
-    start: Start,
+    mut start: Start,
     stop: CancellationToken,
     ended: &Ended,
 ) -> Result<i32, Error> {
@@ -42,6 +42,8 @@ async fn attached(
 
         Error::said(format!("the front end {program:?} did not start: {error}"))
     })?;
+
+    start.settings.frontend_pid = process.pid();
 
     let served = serve_on(ends.reader, ends.writer, start, stop).await;
 
