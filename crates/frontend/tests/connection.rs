@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_core::{
-    Agent, Block, Conversation, Event, Inbox, Model, ModelError, Observer, OnText, Request,
+    Block, Conversation, Event, Inbox, Loop, Model, ModelError, Observer, OnText, Request,
     Response, Stop, ToolCall, ToolResult,
 };
 use rumbo_frontend::{
@@ -796,7 +796,7 @@ async fn the_loop_of_the_core_works_for_a_front_end() {
         let model = model.clone();
 
         Box::pin(async move {
-            let agent = Agent {
+            let agent_loop = Loop {
                 model,
                 tools: Vec::new(),
                 system: String::new(),
@@ -810,7 +810,7 @@ async fn the_loop_of_the_core_works_for_a_front_end() {
 
             conversation.say("go");
 
-            let ended = agent.run(&mut conversation, run.cancel()).await;
+            let ended = agent_loop.run(&mut conversation, run.cancel()).await;
 
             Finished {
                 session: None,

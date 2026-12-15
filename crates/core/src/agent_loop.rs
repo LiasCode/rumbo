@@ -79,9 +79,10 @@ pub enum RunError {
     Model(ModelError),
 }
 
-/// Everything a run needs. Each dependency is a trait or plain data, so any
-/// of them can be replaced without touching the others.
-pub struct Agent {
+/// The loop of the harness, with everything a run needs. Each dependency is
+/// a trait or plain data, so any of them can be replaced without touching
+/// the others.
+pub struct Loop {
     pub model: Arc<dyn Model>,
     /// The tools the model may call, in the order they are declared to it.
     pub tools: Vec<Arc<dyn Tool>>,
@@ -95,7 +96,7 @@ pub struct Agent {
     pub max_turns: Option<usize>,
 }
 
-impl Agent {
+impl Loop {
     /// Asks the model to answer the conversation and runs the tool calls it
     /// makes, until it stops calling them, which is how the model says the
     /// work is done. Whatever way the run ends, the conversation holds all

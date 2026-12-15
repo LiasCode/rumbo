@@ -13,7 +13,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use rumbo_core::tools::Tools;
-use rumbo_core::{Agent, CancellationToken, Event, Observer, SYSTEM_PROMPT, Tool};
+use rumbo_core::{CancellationToken, Event, Loop, Observer, SYSTEM_PROMPT, Tool};
 use rumbo_provider::{Listener, Pool, ProviderModel, RETRY_WAITS, Report};
 use rumbo_session::{Ending, New, Recorder, Session, Stamp, Store, System};
 
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(|line: &str| eprintln!("[provider] {line}")),
     ));
 
-    let agent = Agent {
+    let agent_loop = Loop {
         model: Arc::new(ProviderModel {
             provider: provider.clone(),
             model: model.clone(),
@@ -133,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let ended = agent.run(&mut conversation, &cancel).await;
+    let ended = agent_loop.run(&mut conversation, &cancel).await;
 
     // Every run leaves its ending in the session, which is what says
     // later whether there is something to continue.

@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
 use rumbo_core::{
-    Agent, Block, CancellationToken, Conversation, Event, INTERRUPTED, Inbox, Message, Model,
+    Block, CancellationToken, Conversation, Event, INTERRUPTED, Inbox, Loop, Message, Model,
     ModelError, Observer, OnText, Request, Response, Role, RunError, Stop, Tool, ToolCall, ToolDef,
     ToolError, ToolResult,
 };
@@ -195,7 +195,7 @@ fn assistant(content: Vec<Block>) -> Message {
 }
 
 struct Run {
-    agent: Agent,
+    agent_loop: Loop,
     model: Arc<Script>,
     seen: Arc<Seen>,
     conversation: Conversation,
@@ -212,7 +212,7 @@ fn run_of(model: Script, objective: &str) -> Run {
 
     tools.push(Arc::new(Wait));
 
-    let agent = Agent {
+    let agent_loop = Loop {
         model: model.clone(),
         tools,
         system: "Be brief.".to_string(),
@@ -227,7 +227,7 @@ fn run_of(model: Script, objective: &str) -> Run {
     conversation.say(objective);
 
     Run {
-        agent,
+        agent_loop,
         model,
         seen,
         conversation,
@@ -252,13 +252,13 @@ async fn a_run_calls_tools_until_the_model_stops() {
 
     let mut run = run_of(model, "write hello");
 
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
 
     assert_eq!(
-        std::fs::read_to_string(run.agent.dir.join("hello.txt")).unwrap(),
+        std::fs::read_to_string(run.agent_loop.dir.join("hello.txt")).unwrap(),
         "hello"
     );
 
@@ -326,7 +326,7 @@ async fn a_call_that_cannot_run_is_answered_with_its_error() {
 
     let mut run = run_of(model, "go");
 
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
@@ -360,7 +360,7 @@ async fn a_response_that_was_cut_continues() {
 
     let mut run = run_of(model, "go");
 
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
@@ -379,7 +379,7 @@ async fn a_response_that_was_cut_continues() {
     };
 
     assert!(unrun.is_error && unrun.text.starts_with("not executed"));
-    assert!(!run.agent.dir.join("a.txt").exists());
+    assert!(!run.agent_loop.dir.join("a.txt").exists());
     assert!(!run.seen.lines().contains(&"started: write".to_string()));
 }
 
@@ -389,7 +389,7 @@ async fn a_response_cut_again_and_again_ends_the_run() {
     let mut run = run_of(model, "go");
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -407,7 +407,7 @@ async fn a_refusal_ends_the_run() {
     let mut run = run_of(model, "go");
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -420,7 +420,7 @@ async fn a_failure_of_the_model_ends_the_run_with_it() {
     let mut run = run_of(Script::new(Vec::new()), "go");
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -445,7 +445,7 @@ async fn what_the_user_says_reaches_the_next_turn() {
 
     let mut run = run_of(model, "go");
 
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
@@ -476,7 +476,7 @@ async fn what_the_user_says_as_the_model_finishes_keeps_the_run_going() {
 
     let mut run = run_of(model, "go");
 
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
@@ -499,7 +499,7 @@ async fn text_is_told_once_whether_or_not_it_is_told_as_it_is_written() {
 
         let mut run = run_of(model, "go");
 
-        run.agent
+        run.agent_loop
             .run(&mut run.conversation, &CancellationToken::new())
             .await
             .unwrap();
@@ -516,10 +516,10 @@ async fn a_run_stops_at_the_turn_limit() {
 
     let mut run = run_of(Script::new(calls), "go");
 
-    run.agent.max_turns = Some(2);
+    run.agent_loop.max_turns = Some(2);
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -534,7 +534,7 @@ async fn a_conversation_with_nothing_to_answer_is_not_sent() {
     let mut empty = Conversation::new();
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut empty, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -542,13 +542,13 @@ async fn a_conversation_with_nothing_to_answer_is_not_sent() {
     assert!(matches!(error, RunError::NothingToAnswer));
 
     // Nor is one the model answered already.
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap_err();
@@ -588,10 +588,10 @@ fn cancelled_soon() -> CancellationToken {
 async fn a_cancel_stops_a_request() {
     let mut run = run_of(Script::default(), "go");
 
-    run.agent.model = Arc::new(Silent);
+    run.agent_loop.model = Arc::new(Silent);
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &cancelled_soon())
         .await
         .unwrap_err();
@@ -613,17 +613,17 @@ async fn a_cancel_stops_the_calls_and_the_next_run_closes_those_left_open() {
     let mut run = run_of(model, "go");
 
     let error = run
-        .agent
+        .agent_loop
         .run(&mut run.conversation, &cancelled_soon())
         .await
         .unwrap_err();
 
     assert!(matches!(error, RunError::Cancelled));
-    assert!(!run.agent.dir.join("a.txt").exists());
+    assert!(!run.agent_loop.dir.join("a.txt").exists());
 
     // The call that was running says how it ended, and the one that never
     // ran is closed when the conversation goes on.
-    run.agent
+    run.agent_loop
         .run(&mut run.conversation, &CancellationToken::new())
         .await
         .unwrap();

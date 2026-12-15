@@ -11,7 +11,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use rumbo_core::tools::Tools;
-use rumbo_core::{Agent, CancellationToken, Conversation, Event, Observer, SYSTEM_PROMPT};
+use rumbo_core::{CancellationToken, Conversation, Event, Loop, Observer, SYSTEM_PROMPT};
 use rumbo_provider::{Listener, Pool, ProviderModel, RETRY_WAITS, Report};
 
 /// Prints what the loop reports: the model's text as it comes, and one line
@@ -93,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let tools = Tools::new();
 
-    let agent = Agent {
+    let agent_loop = Loop {
         model: Arc::new(model),
         tools: tools.all(),
         system: SYSTEM_PROMPT.to_string(),
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     conversation.say(task);
 
-    let ended = agent
+    let ended = agent_loop
         .run(&mut conversation, &CancellationToken::new())
         .await;
 

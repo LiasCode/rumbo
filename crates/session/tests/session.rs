@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_core::{
-    Agent, Block, CancellationToken, Conversation, Event, INTERRUPTED, Message, Model, ModelError,
+    Block, CancellationToken, Conversation, Event, INTERRUPTED, Loop, Message, Model, ModelError,
     Observer, OnText, Request, Response, Role, RunError, Stop, Tool, ToolCall, ToolDef, ToolError,
     ToolResult,
 };
@@ -152,7 +152,7 @@ async fn run(
         cancel.clone(),
     ));
 
-    let agent = Agent {
+    let agent_loop = Loop {
         model: Arc::new(Canned {
             answers: Mutex::new(answers),
             listener: recorder.clone(),
@@ -170,7 +170,7 @@ async fn run(
     };
 
     let ended = tokio::select! {
-        ended = agent.run(conversation, &cancel) => ended,
+        ended = agent_loop.run(conversation, &cancel) => ended,
         _ = waiting.notified(), if stopped == Stopped::Killed => Err(RunError::Cancelled),
     };
 

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{Agent, Conversation, SYSTEM_PROMPT, Tool, said};
+use rumbo_core::{Conversation, Loop, SYSTEM_PROMPT, Tool, said};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, Handle, Host, HostResult, Run, RunParams,
     SOURCE_PROVIDER, State, Work,
@@ -65,7 +65,7 @@ impl Host for Example {
             listener: run.clone(),
         };
 
-        let agent = Agent {
+        let agent_loop = Loop {
             model: Arc::new(model),
             tools: self.tools.clone(),
             system: SYSTEM_PROMPT.to_string(),
@@ -83,7 +83,7 @@ impl Host for Example {
             // The model is told the paths of the files, not what they hold.
             conversation.say(said(&params.objective, &params.files));
 
-            let ended = agent.run(&mut conversation, run.cancel()).await;
+            let ended = agent_loop.run(&mut conversation, run.cancel()).await;
 
             Finished {
                 session: None,

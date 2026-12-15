@@ -26,7 +26,7 @@ after, and the caller has all of it however the run ends. It keeps itself in
 the form every model API takes, so the loop cannot send one that would be
 rejected.
 
-**Agent loop** (`agent.rs`). Asks the model to answer the conversation, runs
+**Agent loop** (`agent_loop.rs`). Asks the model to answer the conversation, runs
 the tool calls in the answer, and repeats until the model stops calling
 tools. Before each request it adds what the user said to the run meanwhile,
 from its `Inbox`. Around that it continues answers cut by the limit on their

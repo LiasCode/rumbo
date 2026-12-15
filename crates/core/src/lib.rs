@@ -7,7 +7,7 @@
 //! on it, which reach the loop through [`Model`], [`Observer`], and
 //! [`Inbox`].
 
-mod agent;
+mod agent_loop;
 mod conversation;
 mod message;
 mod model;
@@ -15,7 +15,7 @@ mod prompt;
 mod tool;
 pub mod tools;
 
-pub use agent::{Agent, Event, Inbox, Observer, RunError};
+pub use agent_loop::{Event, Inbox, Loop, Observer, RunError};
 pub use conversation::{Conversation, INTERRUPTED, said};
 pub use message::{Block, Message, Role, ToolCall, ToolResult};
 pub use model::{Model, ModelError, OnText, Request, Response, Stop};
