@@ -16,6 +16,7 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 rumbo-agent = { path = "crates/agent" }
 rumbo-core = { path = "crates/core" }
+rumbo-files = { path = "crates/files" }
 rumbo-frontend = { path = "crates/frontend" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
 rumbo-plain = { path = "crates/plain" }
@@ -36,3 +37,4 @@ thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["parsing"] }
 tokio = "1.54.2"
 tokio-util = "0.7.20"
+yaml-edit = { version = "0.3.6", default-features = false }

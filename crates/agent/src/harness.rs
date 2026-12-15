@@ -15,10 +15,11 @@ use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::configuration::Configuration;
 use crate::followers::Followers;
 use crate::functions::{self, words};
 use crate::options::{configured, over};
-use crate::source::{Providers, Source};
+use crate::source::Source;
 use crate::told;
 
 /// How many of the things a person asked a front end is told, at most.
@@ -50,10 +51,6 @@ pub struct Settings {
     /// and the options of this start. Otherwise they are for this start
     /// alone. A new session always keeps its own.
     pub keep: bool,
-    /// The limit on the length of an answer. `None` is the provider's own.
-    pub max_tokens: Option<u32>,
-    /// Ends a run that keeps going. `None` means no limit.
-    pub max_turns: Option<usize>,
     /// What the user already asked for, which the front end is to run.
     pub objective: Option<String>,
     /// Whether the user asked to continue the session's unfinished run.
@@ -73,14 +70,14 @@ pub enum Error {
 
 /// Is the host of the front end that reads `writer` and writes `reader`,
 /// until the front end closes the connection or asks the host to quit, or
-/// `stop` is cancelled, which is how the system ends it. `providers` are
-/// those the session can use.
+/// `stop` is cancelled, which is how the system ends it. `configuration` is
+/// what the user chose, with the providers the session can use.
 pub async fn serve<R, W>(
     reader: R,
     writer: W,
     settings: Settings,
     stop: CancellationToken,
-    providers: Arc<dyn Providers>,
+    configuration: Arc<dyn Configuration>,
 ) -> Result<(), Error>
 where
     R: AsyncRead + Send + Unpin + 'static,
@@ -167,7 +164,7 @@ where
     let harness = Arc::new(Harness {
         handle,
         store,
-        providers,
+        configuration,
         diagnostics,
         now: Mutex::new(Now {
             session,
@@ -175,14 +172,13 @@ where
             sources: HashMap::new(),
         }),
         working: Arc::default(),
+        setting: tokio::sync::Mutex::default(),
         system: System {
             text: SYSTEM_PROMPT.to_string(),
             tools: offered.iter().map(|tool| tool.def()).collect(),
         },
         tools: offered,
         dir,
-        max_tokens: settings.max_tokens,
-        max_turns: settings.max_turns,
     });
 
     let served = connection.serve(harness.clone()).await;
@@ -204,18 +200,20 @@ where
 pub(crate) struct Harness {
     pub handle: Handle,
     pub store: Store,
-    pub providers: Arc<dyn Providers>,
+    pub configuration: Arc<dyn Configuration>,
     /// Where what the providers write to their stderr goes.
-    diagnostics: Diagnostics,
+    pub diagnostics: Diagnostics,
     now: Mutex<Now>,
     /// Whether a run is in progress.
     pub working: Arc<AtomicBool>,
+    /// Held while what is set for a provider changes: it is tried first,
+    /// which takes a while, and two changes at once would each be tried
+    /// without the other.
+    pub setting: tokio::sync::Mutex<()>,
     /// What the model is sent besides the conversation.
     system: System,
     tools: Vec<Arc<dyn Tool>>,
     pub dir: PathBuf,
-    max_tokens: Option<u32>,
-    max_turns: Option<usize>,
 }
 
 /// What a person can change while the harness works, as it is now. A run
@@ -256,6 +254,12 @@ impl Now {
         self.prune();
 
         Ok(())
+    }
+
+    /// Lets go of the provider `name`, so the next that is asked something
+    /// of it is started with what is set then.
+    pub fn forget(&mut self, name: &str) {
+        self.sources.remove(name);
     }
 
     /// Lets go of the providers the session does not use. One that is still
@@ -312,7 +316,9 @@ impl Harness {
             return Ok((name, source.clone()));
         }
 
-        let source = self.providers.connect(&name, self.diagnostics.clone())?;
+        let source = self
+            .configuration
+            .connect(&name, None, self.diagnostics.clone())?;
 
         now.sources.insert(name.clone(), source.clone());
 
@@ -377,16 +383,18 @@ impl Host for Harness {
             }
         }
 
+        let limits = self.configuration.limits()?;
+
         // What a run says of the options goes over those chosen, one
         // option at a time.
         let mut stamp = Stamp {
             provider: chosen.provider.clone(),
             model,
             options: over(chosen.options.as_ref(), params.options.as_ref()),
-            max_tokens: self.max_tokens,
+            max_tokens: limits.max_tokens,
         };
 
-        let config = self.providers.set(&chosen.provider)?.config;
+        let config = self.configuration.provider(&chosen.provider)?.config;
         let (_, provider) = self.source(Some(&chosen.provider))?;
         let session = self.session_for(&params).map_err(words)?;
 
@@ -396,7 +404,6 @@ impl Host for Harness {
         let tools = self.tools.clone();
         let system = self.system.clone();
         let dir = self.dir.clone();
-        let max_turns = self.max_turns;
         let working = Working::on(&self.working);
 
         Ok(Box::pin(async move {
@@ -469,7 +476,7 @@ impl Host for Harness {
                 dir,
                 observer: followers.clone(),
                 inbox: Some(run.clone()),
-                max_turns,
+                max_turns: limits.max_turns,
             };
 
             let ran = agent_loop.run(&mut conversation, &stop).await;
@@ -492,7 +499,7 @@ impl Host for Harness {
 
     async fn describe(&self) -> Result<Described, String> {
         let chosen = self.now().chosen.clone();
-        let config = self.providers.set(&chosen.provider)?.config;
+        let config = self.configuration.provider(&chosen.provider)?.config;
         let (_, source) = self.source(Some(&chosen.provider))?;
         let offers = source.describe().await.map_err(words)?;
         let set = configured(config.as_ref(), &offers);

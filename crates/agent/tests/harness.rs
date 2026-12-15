@@ -1,16 +1,18 @@
 //! The harness as a front end sees it: a host that works in a session.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rumbo_agent::{Error, Providers, Set, Settings, Source, serve};
+use rumbo_agent::{
+    Change, Configuration, Error, Limits, Row, Section, Set, Settings, Source, serve,
+};
 use rumbo_core::{Block, CancellationToken, OnText, Stop};
 use rumbo_provider::{
-    Choice, CompleteParams, Completion, Description, Diagnostics, Listing, Provider, ProviderError,
-    Usage,
+    Choice, CompleteParams, Completion, Description, Diagnostics, Function, Listing, Provider,
+    ProviderError, Usage,
 };
 use rumbo_session::{SessionError, Store};
 use serde_json::{Value, json};
@@ -100,6 +102,10 @@ impl Source for Canned {
         })
     }
 
+    fn in_force(&self) -> Option<Value> {
+        None
+    }
+
     async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
         assert_eq!(name, "models");
 
@@ -118,32 +124,167 @@ impl Source for Canned {
 /// Two providers, which are the same one under two names.
 struct Two {
     provider: Arc<Canned>,
-    /// How the first is configured.
-    config: Option<Value>,
+    /// What is set for the first.
+    set: Mutex<Set>,
 }
 
-impl Providers for Two {
-    fn all(&self) -> Result<Vec<(String, String)>, String> {
+/// The provider as it is when something is set for it: it describes a field
+/// of its configuration, and does not start when that is `nowhere`.
+struct Configured {
+    provider: Arc<Canned>,
+    config: Value,
+}
+
+#[async_trait]
+impl Provider for Configured {
+    async fn complete(
+        &self,
+        params: CompleteParams<'_>,
+        on_text: &mut OnText<'_>,
+    ) -> Result<Completion, ProviderError> {
+        self.provider.complete(params, on_text).await
+    }
+}
+
+#[async_trait]
+impl Source for Configured {
+    async fn describe(&self) -> Result<Description, ProviderError> {
+        if self.config["base_url"] == "nowhere" {
+            return Err(ProviderError::Failed("nobody is there".to_string()));
+        }
+
+        Ok(Description {
+            fields: vec![Choice {
+                name: "base_url".to_string(),
+                kind: "string".to_string(),
+                description: "where it listens".to_string(),
+                ..Choice::default()
+            }],
+            functions: vec![Function {
+                name: "login".to_string(),
+                description: "Sign in".to_string(),
+                ..Function::default()
+            }],
+            ..self.provider.describe().await?
+        })
+    }
+
+    fn in_force(&self) -> Option<Value> {
+        let mut in_force = json!({"base_url": "http://default", "timeout": 30});
+
+        for (name, value) in self.config.as_object().unwrap() {
+            in_force[name] = value.clone();
+        }
+
+        Some(in_force)
+    }
+
+    async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
+        self.provider.list(name).await
+    }
+
+    async fn close(&self) {}
+}
+
+impl Two {
+    fn changed(&self, change: &Change) -> Set {
+        let mut set = self.set.lock().unwrap().clone();
+
+        match change {
+            Change::Model(model) => set.model = model.clone().unwrap_or_default(),
+
+            Change::Field(name, value) => {
+                let mut own = set.own.take().unwrap_or_else(|| json!({}));
+
+                match value {
+                    Some(value) => own[name] = value.clone(),
+                    None => drop(own.as_object_mut().unwrap().shift_remove(name)),
+                }
+
+                set.config = Some(own.clone());
+                set.own = Some(own);
+            }
+
+            Change::Register(_) => {}
+        }
+
+        set
+    }
+}
+
+impl Configuration for Two {
+    fn providers(&self) -> Result<Vec<(String, String)>, String> {
         Ok(["canned", "other"]
             .map(|name| (name.to_string(), format!("/bin/{name}")))
             .to_vec())
     }
 
-    fn set(&self, name: &str) -> Result<Set, String> {
+    fn provider(&self, name: &str) -> Result<Set, String> {
         match name {
-            "canned" => Ok(Set {
-                model: "small".to_string(),
-                config: self.config.clone(),
-            }),
+            "canned" => Ok(self.set.lock().unwrap().clone()),
             "other" => Ok(Set::default()),
             _ => Err(format!("there is no provider {name}")),
         }
     }
 
-    fn connect(&self, name: &str, _diagnostics: Diagnostics) -> Result<Arc<dyn Source>, String> {
-        self.set(name)?;
+    fn connect(
+        &self,
+        name: &str,
+        change: Option<&Change>,
+        _diagnostics: Diagnostics,
+    ) -> Result<Arc<dyn Source>, String> {
+        let set = match change {
+            Some(Change::Register(command)) if command[0] == "/bin/none" => {
+                return Err("there is no such program".to_string());
+            }
+            Some(change) => self.changed(change),
+            None => self.provider(name)?,
+        };
 
-        Ok(self.provider.clone())
+        Ok(match set.config {
+            Some(config) if set.own.is_some() => Arc::new(Configured {
+                provider: self.provider.clone(),
+                config,
+            }),
+            _ => self.provider.clone(),
+        })
+    }
+
+    fn keep(&self, _name: &str, change: &Change) -> Result<(), String> {
+        let changed = self.changed(change);
+
+        *self.set.lock().unwrap() = changed;
+
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<String, String> {
+        Ok(format!("removed {name}"))
+    }
+
+    fn limits(&self) -> Result<Limits, String> {
+        Ok(Limits::default())
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<String, String> {
+        Ok(format!("{name} = {value}"))
+    }
+
+    fn settings(&self) -> Result<Vec<Listing>, String> {
+        Ok(vec![Listing {
+            value: "max_turns=".to_string(),
+            ..Listing::default()
+        }])
+    }
+
+    fn shown(&self) -> Result<Vec<Section>, String> {
+        Ok(vec![Section {
+            title: "providers".to_string(),
+            rows: vec![
+                Row::new("canned", "", "/bin/canned"),
+                Row::of("base_url", &json!("http://here"), "config.yaml").nested(),
+            ],
+        }])
     }
 }
 
@@ -254,6 +395,17 @@ async fn start(settings: Settings, held: usize) -> FrontEnd {
 
 /// Starts a harness whose provider is configured with `config`.
 async fn start_configured(settings: Settings, held: usize, config: Option<Value>) -> FrontEnd {
+    let set = Set {
+        model: "small".to_string(),
+        config,
+        ..Set::default()
+    };
+
+    start_set(settings, held, set).await
+}
+
+/// Starts a harness with what is set for its provider.
+async fn start_set(settings: Settings, held: usize, set: Set) -> FrontEnd {
     let (to_host, host_reads) = tokio::io::duplex(1 << 16);
     let (host_writes, from_host) = tokio::io::duplex(1 << 16);
 
@@ -262,9 +414,9 @@ async fn start_configured(settings: Settings, held: usize, config: Option<Value>
         ..Canned::default()
     });
 
-    let providers = Arc::new(Two {
+    let chosen = Arc::new(Two {
         provider: provider.clone(),
-        config,
+        set: Mutex::new(set),
     });
 
     let stop = CancellationToken::new();
@@ -274,7 +426,7 @@ async fn start_configured(settings: Settings, held: usize, config: Option<Value>
         host_writes,
         settings,
         stop.clone(),
-        providers,
+        chosen,
     ));
 
     let mut front = FrontEnd {
@@ -329,6 +481,9 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
             .map(|function| function["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [
+            "config",
+            "system-set",
+            "system-values",
             "quit",
             "status",
             "branch",
@@ -338,7 +493,12 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
             "session-set",
             "session-values",
             "providers",
-            "provider-models"
+            "provider-models",
+            "provider-show",
+            "provider-set",
+            "provider-values",
+            "provider-add",
+            "provider-rm"
         ]
     );
     assert!(front.hello.get("session").is_none());
@@ -413,7 +573,7 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
         CancellationToken::new(),
         Arc::new(Two {
             provider: Arc::default(),
-            config: None,
+            set: Mutex::default(),
         }),
     )
     .await;
@@ -1119,6 +1279,226 @@ async fn the_providers_and_their_models_are_listed_to_choose_from() {
         front.call(5, "dance", json!({})).await,
         Err("the host has no function dance".to_string())
     );
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn what_is_set_for_a_provider_is_shown_tried_and_kept() {
+    let data = tempfile::tempdir().unwrap();
+
+    let set = Set {
+        started: "/bin/canned, from the plugin team".to_string(),
+        model: "small".to_string(),
+        config: Some(json!({"base_url": "http://here", "region": "eu"})),
+        own: Some(json!({"base_url": "http://here"})),
+        origin: Some("plugin team".to_string()),
+    };
+
+    let mut front = start_set(settings(data.path(), None, "big"), 0, set).await;
+    let shown = front.call(1, "provider-show", json!({})).await.unwrap();
+
+    assert_eq!(
+        shown["text"],
+        "canned: /bin/canned, from the plugin team\n\
+         model = big  (session)\n    \
+         the model; the one set for canned is what a new session that uses it starts with\n\
+         base_url = http://here  (config.yaml)\n    where it listens\n\
+         region = eu  (plugin team)\n\
+         timeout = 30  (default)\n\
+         effort = low  (session)\n    an option, which a session can choose for itself.\n    \
+         values: low, high\n\
+         budget = (not set)\n    \
+         an option, which a session can choose for itself. tokens to think with\n\n\
+         functions:\n    login: Sign in"
+    );
+
+    let values = front
+        .call(2, "provider-values", json!({"provider": "canned"}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        values["values"],
+        json!([
+            {"value": "model=", "description": "empty: takes it out"},
+            {"value": "model=small", "label": "SMALL", "description": "in force"},
+            {"value": "model=big", "label": "BIG"},
+            {"value": "base_url=", "description":
+                "in force: http://here; empty gives it back; where it listens"},
+            {"value": "effort=low"},
+            {"value": "effort=high"},
+            {"value": "budget=", "description": "tokens to think with"},
+        ])
+    );
+
+    let mut id = 2;
+
+    // What cannot be used says why, and nothing of it is kept.
+    for (change, why) in [
+        (
+            "high",
+            "a change is name=value, such as effort=high, got \"high\"",
+        ),
+        (
+            "bse_url=x",
+            "canned has no setting \"bse_url\"; its settings are model, base_url, effort, \
+             budget, region, timeout",
+        ),
+        ("budget=many", "budget is a number, got \"many\""),
+        ("timeout=soon", "timeout is a number, got \"soon\""),
+        (
+            "base_url=nowhere",
+            "canned did not start with that, so nothing was changed: nobody is there",
+        ),
+        (
+            "region=",
+            "region is not set for canned in config.yaml, so there is nothing to give back; eu \
+             is how the plugin team brings it, and setting it changes that",
+        ),
+    ] {
+        id += 1;
+
+        assert_eq!(
+            front
+                .call(
+                    id,
+                    "provider-set",
+                    json!({"provider": "canned", "change": change})
+                )
+                .await,
+            Err(why.to_string())
+        );
+    }
+
+    for (change, said) in [
+        ("budget=300", "budget = 300"),
+        (
+            "model=big",
+            "model = big; a new session that uses canned starts with it",
+        ),
+        ("base_url=", "base_url: given back to its default"),
+    ] {
+        id += 1;
+
+        let answer = front
+            .call(
+                id,
+                "provider-set",
+                json!({"provider": "canned", "change": change}),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer["text"],
+            format!("{said}\nkept in config.yaml; it applies to the runs that start from now on")
+        );
+    }
+
+    // The next run takes what was kept, under what the session chose.
+    let (answer, events) = front.ask(50, "run", json!({"objective": "go"})).await;
+
+    assert_eq!(answer["result"]["status"], "done");
+    assert_eq!(
+        events[0]["text"],
+        "big {\"budget\":300,\"effort\":\"low\",\"verbose\":true} heard 1 messages, last: go"
+    );
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn a_provider_is_registered_once_it_starts_and_removed_once_it_is_not_in_use() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "big"), 0).await;
+
+    let removal = front.hello["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| function["name"] == "provider-rm")
+        .unwrap();
+
+    assert!(removal["confirm"].is_string());
+
+    let added = front
+        .call(
+            1,
+            "provider-add",
+            json!({"name": "new", "command": "/bin/new  --fast"}),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        added["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("registered the provider new")
+    );
+
+    assert_eq!(
+        front
+            .call(
+                2,
+                "provider-add",
+                json!({"name": "new", "command": "/bin/none"})
+            )
+            .await,
+        Err("the provider new was not registered: there is no such program".to_string())
+    );
+
+    assert_eq!(
+        front
+            .call(3, "provider-rm", json!({"provider": "canned"}))
+            .await,
+        Err("canned is the provider in use; change to another one first".to_string())
+    );
+
+    let removed = front
+        .call(4, "provider-rm", json!({"provider": "other"}))
+        .await
+        .unwrap();
+
+    assert_eq!(removed["text"], "removed other");
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn what_is_chosen_is_shown_with_the_session_first() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "big"), 0).await;
+    let shown = front.call(1, "config", json!({})).await.unwrap();
+
+    assert_eq!(
+        shown["text"],
+        [
+            "this session, which is new",
+            "  provider    canned       session",
+            "  model       big          session",
+            "  effort      low          session",
+            "  verbose     true         session",
+            "",
+            "providers",
+            "  canned                   /bin/canned",
+            "    base_url  http://here  config.yaml",
+            "",
+            "what is not listed is the program's own default, which provider-show says",
+        ]
+        .join("\n")
+    );
+
+    let set = front
+        .call(2, "system-set", json!({"change": "max_turns=9"}))
+        .await
+        .unwrap();
+
+    let values = front.call(3, "system-values", json!({})).await.unwrap();
+
+    assert_eq!(set["text"], "max_turns = 9");
+    assert_eq!(values["values"], json!([{"value": "max_turns="}]));
 
     front.close().await;
 }

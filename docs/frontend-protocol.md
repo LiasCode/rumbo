@@ -27,8 +27,10 @@ what it is doing, and it does not summarize a conversation, so it sends no
 and the summaries a session already holds. The files given with a `steer`
 reach the model, and a history tells them in the text of the steer, not in
 its `files`. And of the [functions of the host](#functions-of-the-host) it
-has `quit`, those of the session but `skills` and `compact`, and `providers`
-and `provider-models`: none that changes the configuration file yet.
+has those of the system but `processes`, those of the session but `skills`
+and `compact`, and those of the providers, and none of the extensions.
+`system-set` refuses `compact_at` and `computer`, which it does nothing with
+yet, and `config` says so of them.
 
 ## Transport
 
@@ -532,7 +534,7 @@ The functions of this version, by group:
 | `provider-show` | provider | `provider`? | Starts a provider and shows each of its settings, its model, the fields of its configuration, and its options, with the value that applies and where it comes from, its own defaults included, and what it offers. Without a `provider`, the session's, with what the session chose over the rest. Also the test that it works. |
 | `provider-set` | provider | `provider`, `change` | Sets, as `name=value`, a provider's model, a field of its configuration, or one of its options; an empty value gives it back to its default. The provider is started to check it: a name it does not describe, a value of another type or not among those it lists, and a configuration it does not start with are refused, and nothing is kept. |
 | `provider-values` | provider | `provider` | Lists the changes `provider-set` takes for a provider: its models, and the values of its fields and options. Marked `lists`. |
-| `provider-add` | provider | `name`, `command` | Registers a provider. The command is the program and its arguments, separated by spaces. The provider is started, which is the test that it works; one that does not start is not registered. |
+| `provider-add` | provider | `name`, `command` | Registers a provider. The command is the program and its arguments, separated by spaces. The provider is started, which is the test that it works; one that does not start is not registered, and neither is one whose name the configuration file already has. |
 | `provider-rm` | provider | `provider` | Removes a provider the user registered, or what they chose for one a plugin brings, which stays. Asks to be confirmed. |
 | `extensions` | extension | | Lists the extensions there are: those plugins bring and those registered. |
 | `extension-show` | extension | `extension` | Starts the extensions and shows how one is started, what is set for it, the tools of rumbo's it replaces, its sections, its functions, and its tools, with what declaring them adds to every request. Also the test that it works. |

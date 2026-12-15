@@ -138,9 +138,9 @@ where
     R: AsyncRead + Send + Unpin + 'static,
     W: AsyncWrite + Send + Unpin + 'static,
 {
-    let providers = Arc::new(start.providers);
+    let chosen = Arc::new(start.chosen);
 
-    rumbo_agent::serve(reader, writer, start.settings, stop, providers).await?;
+    rumbo_agent::serve(reader, writer, start.settings, stop, chosen).await?;
 
     Ok(())
 }

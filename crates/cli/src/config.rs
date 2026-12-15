@@ -12,7 +12,7 @@ use crate::error::Error;
 
 /// What the user chose, as the configuration file holds it, and nothing
 /// else: a value that is there is one somebody set. The file is the one
-/// the rumbo written in Go keeps, and is only read here.
+/// the rumbo written in Go keeps. It is changed in `edit.rs`.
 ///
 /// A key rumbo does not know is refused, so that a misspelled one is not
 /// ignored.
@@ -37,7 +37,8 @@ pub struct Config {
     pub plugins: BTreeMap<String, Option<Plugin>>,
 }
 
-/// The settings of rumbo itself. Each takes one value.
+/// The settings of rumbo itself. Each takes one value, and what it means is
+/// in `system.rs`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
@@ -45,24 +46,14 @@ pub struct System {
     pub default_provider: Option<Text>,
     /// The front end rumbo starts.
     pub frontend: Option<Text>,
-    /// The limit on the length of an answer. Zero is the provider's own.
+    /// The limit on the length of an answer.
     pub max_tokens: Option<Text>,
-    /// The turns a run takes at most. Zero is no limit.
+    /// The turns a run takes at most.
     pub max_turns: Option<Text>,
-    /// When a conversation is summarized, and whether the model has the
-    /// computer tool: neither is done yet, so they are not read.
-    #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    compact_at: IgnoredAny,
-    #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    computer: IgnoredAny,
+    /// When a conversation is summarized.
+    pub compact_at: Option<Text>,
+    /// Whether the model has the computer tool.
+    pub computer: Option<Text>,
 }
 
 /// What is chosen for a provider.
@@ -176,34 +167,4 @@ impl<'de> Deserialize<'de> for Text {
 
         deserializer.deserialize_any(Typed)
     }
-}
-
-impl System {
-    /// The limit on the length of an answer, when there is one.
-    pub fn max_tokens(&self) -> Result<Option<u32>, Error> {
-        count("max_tokens", self.max_tokens.as_ref())
-    }
-
-    /// The turns a run takes at most, when there is a limit.
-    pub fn max_turns(&self) -> Result<Option<usize>, Error> {
-        count("max_turns", self.max_turns.as_ref())
-    }
-}
-
-/// Reads a setting that counts something. Zero is the same as not set.
-fn count<T>(name: &str, written: Option<&Text>) -> Result<Option<T>, Error>
-where
-    T: std::str::FromStr + Default + PartialEq,
-{
-    let Some(Text(written)) = written else {
-        return Ok(None);
-    };
-
-    let number = written.parse::<T>().map_err(|_| {
-        Error::said(format!(
-            "the setting {name} must be a whole number, zero or more, got {written:?}"
-        ))
-    })?;
-
-    Ok(Some(number).filter(|number| *number != T::default()))
 }

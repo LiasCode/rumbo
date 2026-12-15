@@ -8,12 +8,15 @@
 //! host: the one it is told to continue, or a new one, which its first run
 //! makes.
 
+mod configuration;
 mod followers;
 mod functions;
 mod harness;
 pub mod options;
+mod providers;
 mod source;
 mod told;
 
+pub use configuration::{CONFIG_FILE, Change, Configuration, Limits, Row, Section, Set};
 pub use harness::{Error, Settings, serve};
-pub use source::{Providers, Set, Source};
+pub use source::Source;

@@ -54,7 +54,8 @@ rumbo -c "and fix it"       # in the session of before
 What it starts is what you chose in `config.yaml`, in rumbo's directory:
 `RUMBO_HOME`, or `.rumbo` in your home directory. It is the file the rumbo
 written in Go keeps, with its sessions and its plugins, so both work with
-the same ones. This rumbo only reads it:
+the same ones. A front end can change it, one value at a time, and what you
+wrote in it stays as you wrote it:
 
 ```yaml
 system:
@@ -80,12 +81,10 @@ you, without asking and without a sandbox.
   comes with is `plain`.
 - The commands that show and change what is chosen, and the sessions:
   `sessions`, `config`, `system`, `provider`, `frontend`, `plugin`, `log`,
-  `request`, and the rest. The file is edited by hand.
+  `request`, and the rest. The file is edited by hand, or from a front end.
 - Extensions, skills, the `computer` tool, and your instructions.
 - Summarizing a conversation that got long: `compact_at` is not read.
-- The functions a front end offers to change what is chosen in the file;
-  those of the session, such as changing its model or making a branch of
-  it, are there. And the functions of a provider, such as signing in.
+- The functions of a provider, such as signing in.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

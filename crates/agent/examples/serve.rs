@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
-use rumbo_agent::{Providers, Set, Settings, Source, serve};
+use rumbo_agent::{Change, Configuration, Set, Settings, Source, serve};
 use rumbo_core::CancellationToken;
 use rumbo_provider::{Diagnostics, Pool};
 
-/// The providers the session can use: here one, a process of its own that
+/// What the user chose, which here is one provider: a process of its own that
 /// starts when it is first needed. What it writes to its stderr goes where
 /// the harness says, which is to the front end.
 struct Only {
@@ -24,20 +24,25 @@ struct Only {
 
 const NAME: &str = "example";
 
-impl Providers for Only {
-    fn all(&self) -> Result<Vec<(String, String)>, String> {
+impl Configuration for Only {
+    fn providers(&self) -> Result<Vec<(String, String)>, String> {
         Ok(vec![(NAME.to_string(), self.command.join(" "))])
     }
 
-    fn set(&self, name: &str) -> Result<Set, String> {
+    fn provider(&self, name: &str) -> Result<Set, String> {
         match name {
             NAME => Ok(Set::default()),
             _ => Err(format!("there is no provider {name}")),
         }
     }
 
-    fn connect(&self, name: &str, diagnostics: Diagnostics) -> Result<Arc<dyn Source>, String> {
-        self.set(name)?;
+    fn connect(
+        &self,
+        name: &str,
+        _change: Option<&Change>,
+        diagnostics: Diagnostics,
+    ) -> Result<Arc<dyn Source>, String> {
+        self.provider(name)?;
 
         Ok(Arc::new(Pool::new(self.command.clone(), None, diagnostics)))
     }
@@ -60,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Settings::default()
     };
 
-    let providers = Only {
+    let chosen = Only {
         command: command.to_vec(),
     };
 
@@ -72,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::io::stdout(),
         settings,
         stop,
-        Arc::new(providers),
+        Arc::new(chosen),
     )
     .await?;
 

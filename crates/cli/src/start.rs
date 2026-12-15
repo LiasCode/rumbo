@@ -7,19 +7,20 @@ use rumbo_session::Store;
 use serde_json::Value;
 
 use crate::args::Flags;
+use crate::chosen::Chosen;
 use crate::config::Config;
 use crate::error::Error;
 use crate::home::Home;
 use crate::programs::{self, Frontend, PLAIN, Program};
-use crate::providers::Registered;
+use crate::system;
 
 /// What a start of rumbo uses, worked out from the command line, what the
 /// user chose, and the session it continues. What is wrong with any of
 /// them is found here, before a front end starts.
 pub struct Start {
     pub settings: Settings,
-    /// The providers the session can use.
-    pub providers: Registered,
+    /// What the user chose, with the providers the session can use.
+    pub chosen: Chosen,
     /// The front end rumbo is the host of, when it is not the front end
     /// that started rumbo.
     pub frontend: Option<Frontend>,
@@ -129,6 +130,9 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
             .options;
     }
 
+    // Each run reads them when it starts, and one that is wrong is said now.
+    system::limits(&config.system)?;
+
     // A front end can choose a model before its first task; one given a
     // task to start with cannot.
     if model.is_empty() && (!flags.objective.is_empty() || flags.resume) {
@@ -147,8 +151,6 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         // some.
         options: Some(chosen.unwrap_or_else(|| Value::Object(serde_json::Map::new()))),
         keep,
-        max_tokens: config.system.max_tokens()?,
-        max_turns: config.system.max_turns()?,
         objective: Some(flags.objective).filter(|objective| !objective.is_empty()),
         resume: flags.resume,
         frontend: match &frontend {
@@ -160,7 +162,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
 
     Ok(Start {
         settings,
-        providers: Registered { config, home },
+        chosen: Chosen { home },
         frontend,
     })
 }

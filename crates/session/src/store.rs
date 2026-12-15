@@ -8,9 +8,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clock;
 use crate::entry::{Entry, Record};
 use crate::session::Session;
-use crate::{clock, os};
 
 pub(crate) const SESSION_FILE: &str = "session.json";
 pub(crate) const ENTRIES_FILE: &str = "entries.jsonl";
@@ -179,7 +179,7 @@ impl Store {
         created: SystemTime,
         entries: &str,
     ) -> Result<String, SessionError> {
-        os::private_dir(&self.root)?;
+        rumbo_files::private_dir(&self.root)?;
 
         // It is made under another name and then renamed, so it is only
         // ever seen whole.
@@ -394,12 +394,7 @@ fn write(dir: &Path, described: &Described) -> Result<(), SessionError> {
 
     written.push(b'\n');
 
-    let mut file = tempfile::Builder::new().prefix(".tmp-").tempfile_in(dir)?;
-
-    file.write_all(&written)?;
-    file.as_file().sync_all()?;
-    file.persist(dir.join(SESSION_FILE))
-        .map_err(|error| error.error)?;
+    rumbo_files::replace(&dir.join(SESSION_FILE), &written)?;
 
     Ok(())
 }
@@ -412,7 +407,7 @@ pub(crate) fn change(
     id: &str,
     apply: impl FnOnce(&mut Info),
 ) -> Result<Info, SessionError> {
-    let _held = match os::hold_dir(dir) {
+    let _held = match rumbo_files::hold(dir) {
         Ok(held) => held,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(SessionError::NotFound(id.to_string()));

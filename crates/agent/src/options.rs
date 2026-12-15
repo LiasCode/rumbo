@@ -71,14 +71,23 @@ pub fn choose(
     })
 }
 
+/// Reads a change as a person writes it, `name=value`, where an empty value
+/// gives the name back to what is under it.
+pub(crate) fn change(written: &str) -> Result<(&str, &str), String> {
+    written
+        .split_once('=')
+        .filter(|(name, _)| !name.is_empty())
+        .ok_or_else(|| format!("a change is name=value, such as effort=high, got {written:?}"))
+}
+
 /// Reads the value written for an option as what the provider says the
 /// option is.
-fn value(option: &Choice, written: &str) -> Result<Value, String> {
+pub(crate) fn value(option: &Choice, written: &str) -> Result<Value, String> {
     let name = &option.name;
 
     if !option.accepted.is_empty() && !option.accepted.iter().any(|accepted| accepted == written) {
         return Err(format!(
-            "the option {name} is one of: {}; got {written:?}",
+            "{name} is one of: {}; got {written:?}",
             option.accepted.join(", ")
         ));
     }
@@ -87,12 +96,10 @@ fn value(option: &Choice, written: &str) -> Result<Value, String> {
 
     match (option.kind.as_str(), read) {
         ("number", Some(number @ Value::Number(_))) => Ok(number),
-        ("number", _) => Err(format!("the option {name} is a number, got {written:?}")),
+        ("number", _) => Err(format!("{name} is a number, got {written:?}")),
 
         ("boolean", Some(switch @ Value::Bool(_))) => Ok(switch),
-        ("boolean", _) => Err(format!(
-            "the option {name} is true or false, got {written:?}"
-        )),
+        ("boolean", _) => Err(format!("{name} is true or false, got {written:?}")),
 
         ("string", _) => Ok(Value::String(written.to_string())),
 
@@ -109,6 +116,15 @@ pub(crate) fn plain(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
+    }
+}
+
+/// A value as a person reads it: text without its quotes, unless there is
+/// none.
+pub(crate) fn shown(value: &Value) -> String {
+    match value {
+        Value::String(text) if text.is_empty() => value.to_string(),
+        _ => plain(value),
     }
 }
 
@@ -229,7 +245,7 @@ mod tests {
 
         assert_eq!(
             left(None, &[("effort", "medium")]).unwrap_err(),
-            "the option effort is one of: low, high; got \"medium\""
+            "effort is one of: low, high; got \"medium\""
         );
 
         assert_eq!(

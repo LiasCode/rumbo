@@ -4,15 +4,17 @@
 //! hands the harness (`rumbo-agent`) what it needs.
 
 mod args;
+mod chosen;
 mod config;
+mod edit;
 mod error;
 mod home;
 mod host;
 mod plugins;
 mod programs;
-mod providers;
 mod signals;
 mod start;
+mod system;
 
 use std::env;
 use std::future::Future;

@@ -9,10 +9,14 @@ use rumbo_provider::{Choice, Function, Listing};
 use rumbo_session::{Session, points, summarize};
 use serde_json::{Map, Value};
 
+use crate::configuration::{Row, Section, written};
 use crate::harness::{Chosen, Harness};
 use crate::options::{self, configured, over, plain};
 use crate::source::Source;
 
+const CONFIG: &str = "config";
+const SYSTEM_SET: &str = "system-set";
+const SYSTEM_VALUES: &str = "system-values";
 const QUIT: &str = "quit";
 const STATUS: &str = "status";
 const BRANCH: &str = "branch";
@@ -23,6 +27,11 @@ const SESSION_SET: &str = "session-set";
 const SESSION_VALUES: &str = "session-values";
 const PROVIDERS: &str = "providers";
 const PROVIDER_MODELS: &str = "provider-models";
+const PROVIDER_SHOW: &str = "provider-show";
+const PROVIDER_SET: &str = "provider-set";
+const PROVIDER_VALUES: &str = "provider-values";
+const PROVIDER_ADD: &str = "provider-add";
+const PROVIDER_RM: &str = "provider-rm";
 
 /// What a function acts on: rumbo itself, the session, or the providers.
 const SYSTEM: &str = "system";
@@ -34,7 +43,16 @@ const LINE_CHARS: usize = 160;
 
 /// Whether the function `name` asks a provider, which can take long.
 pub(crate) fn slow(name: &str) -> bool {
-    matches!(name, SESSION_SET | SESSION_VALUES | PROVIDER_MODELS)
+    matches!(
+        name,
+        SESSION_SET
+            | SESSION_VALUES
+            | PROVIDER_MODELS
+            | PROVIDER_SHOW
+            | PROVIDER_SET
+            | PROVIDER_VALUES
+            | PROVIDER_ADD
+    )
 }
 
 /// The functions, in the order they are shown.
@@ -46,7 +64,44 @@ pub(crate) fn offered() -> Vec<Function> {
         ..Function::default()
     };
 
+    let provider = || Choice {
+        values: PROVIDERS.to_string(),
+        ..text("provider", "")
+    };
+
+    let sessions = || Choice {
+        optional: true,
+        description: "without it, the session's".to_string(),
+        ..provider()
+    };
+
+    let change = |values: &str| Choice {
+        values: values.to_string(),
+        ..text(
+            "change",
+            "name=value; an empty value, as in name=, gives it back to its default",
+        )
+    };
+
     vec![
+        function(
+            CONFIG,
+            SYSTEM,
+            "Show what is chosen and what applies here, this session first, each value with \
+             where it comes from",
+        ),
+        Function {
+            params: vec![change(SYSTEM_VALUES)],
+            ..function(
+                SYSTEM_SET,
+                SYSTEM,
+                "Change a setting of rumbo itself, the same for every session",
+            )
+        },
+        Function {
+            lists: true,
+            ..function(SYSTEM_VALUES, SYSTEM, "List the changes system-set takes")
+        },
         function(
             QUIT,
             SYSTEM,
@@ -89,10 +144,7 @@ pub(crate) fn offered() -> Vec<Function> {
         },
         Function {
             params: vec![
-                Choice {
-                    values: PROVIDERS.to_string(),
-                    ..text("provider", "")
-                },
+                provider(),
                 Choice {
                     values: PROVIDER_MODELS.to_string(),
                     ..text("model", "a model of that provider")
@@ -133,15 +185,65 @@ pub(crate) fn offered() -> Vec<Function> {
             "List the providers there are, those plugins bring and those registered",
         ),
         Function {
-            params: vec![Choice {
-                values: PROVIDERS.to_string(),
-                optional: true,
-                ..text("provider", "without it, the session's")
-            }],
+            params: vec![sessions()],
             ..function(
                 PROVIDER_MODELS,
                 PROVIDER,
                 "List the models a provider offers, asking it",
+            )
+        },
+        Function {
+            params: vec![sessions()],
+            ..function(
+                PROVIDER_SHOW,
+                PROVIDER,
+                "Start a provider and show each of its settings, with where its value comes \
+                 from, and what it offers",
+            )
+        },
+        Function {
+            params: vec![provider(), change(PROVIDER_VALUES)],
+            ..function(
+                PROVIDER_SET,
+                PROVIDER,
+                "Set a provider's model, a field of its configuration, or one of its options, \
+                 which it is started to check",
+            )
+        },
+        Function {
+            params: vec![provider()],
+            lists: true,
+            ..function(
+                PROVIDER_VALUES,
+                PROVIDER,
+                "List the changes provider-set takes",
+            )
+        },
+        Function {
+            params: vec![
+                text("name", ""),
+                text(
+                    "command",
+                    "the program and its arguments, separated by spaces",
+                ),
+            ],
+            ..function(
+                PROVIDER_ADD,
+                PROVIDER,
+                "Register a provider: a name and the command that starts it, which is started \
+                 to see that it works",
+            )
+        },
+        Function {
+            params: vec![provider()],
+            confirm: "This removes the provider's registration and its configuration. The \
+                      program itself is not touched, and a provider a plugin brings stays, as \
+                      the plugin has it."
+                .to_string(),
+            ..function(
+                PROVIDER_RM,
+                PROVIDER,
+                "Remove a provider you registered, or what you set for one a plugin brings",
             )
         },
     ]
@@ -202,9 +304,9 @@ impl Given {
 
 /// What a function answers: words for the person, and what it lists.
 #[derive(Default)]
-struct Answer {
-    text: String,
-    values: Vec<Item>,
+pub(crate) struct Answer {
+    pub text: String,
+    pub values: Vec<Item>,
 }
 
 impl From<String> for Answer {
@@ -243,6 +345,10 @@ impl Harness {
         let given = Given::read(&function, params)?;
 
         let answer = match name {
+            CONFIG => self.show_config()?.into(),
+            SYSTEM_SET => self.system_set(given.needed("change"))?.into(),
+            SYSTEM_VALUES => listed(self.configuration.settings()?).into(),
+
             QUIT => {
                 self.handle.stop();
 
@@ -262,6 +368,21 @@ impl Harness {
             SESSION_VALUES => self.session_values().await?,
             PROVIDERS => self.list_providers()?,
             PROVIDER_MODELS => self.provider_models(given.get("provider")).await?,
+            PROVIDER_SHOW => self.provider_show(given.get("provider")).await?.into(),
+
+            PROVIDER_SET => self
+                .provider_set(given.needed("provider"), given.needed("change"))
+                .await?
+                .into(),
+
+            PROVIDER_VALUES => self.provider_values(given.needed("provider")).await?,
+
+            PROVIDER_ADD => self
+                .provider_add(given.needed("name"), given.needed("command"))
+                .await?
+                .into(),
+
+            PROVIDER_RM => self.provider_remove(given.needed("provider"))?.into(),
             _ => return Err(unknown()),
         };
 
@@ -270,6 +391,56 @@ impl Harness {
             values: answer.values,
             state: self.state(),
         })
+    }
+
+    /// Shows what is chosen, what the session chose for itself first, since
+    /// it wins there.
+    fn show_config(&self) -> Result<String, String> {
+        const FROM: &str = "session";
+
+        let (session, chosen) = {
+            let now = self.now();
+
+            (now.session.clone(), now.chosen.clone())
+        };
+
+        let title = match session {
+            Some(session) => format!("this session, {}", session.info().id),
+            None => "this session, which is new".to_string(),
+        };
+
+        let model = match chosen.model.as_str() {
+            "" => UNSET,
+            model => model,
+        };
+
+        let mut rows = vec![
+            Row::new("provider", chosen.provider, FROM),
+            Row::new("model", model, FROM),
+        ];
+
+        if let Some(Value::Object(options)) = &chosen.options {
+            rows.extend(
+                options
+                    .iter()
+                    .map(|(name, value)| Row::of(name, value, FROM)),
+            );
+        }
+
+        let mut sections = vec![Section { title, rows }];
+
+        sections.extend(self.configuration.shown()?);
+
+        Ok(format!(
+            "{}\n\nwhat is not listed is the program's own default, which {PROVIDER_SHOW} says",
+            written(&sections)
+        ))
+    }
+
+    fn system_set(&self, change: &str) -> Result<String, String> {
+        let (name, value) = options::change(change)?;
+
+        self.configuration.set(name, value)
     }
 
     fn status(&self) -> Result<String, String> {
@@ -296,7 +467,7 @@ impl Harness {
         ];
 
         // Only the names of what is configured: a value can be a secret.
-        if let Some(Value::Object(config)) = self.providers.set(&chosen.provider)?.config {
+        if let Some(Value::Object(config)) = self.configuration.provider(&chosen.provider)?.config {
             let names: Vec<&str> = config.keys().map(String::as_str).collect();
 
             lines.push(format!(
@@ -470,7 +641,7 @@ impl Harness {
     /// on. A run in progress keeps what it started with.
     fn change_provider(&self, provider: &str, model: &str) -> Result<String, String> {
         // One that cannot be used is refused before anything changes.
-        self.providers.set(provider)?;
+        self.configuration.provider(provider)?;
 
         let mut now = self.now();
 
@@ -504,13 +675,7 @@ impl Harness {
     /// Chooses a value of one of the provider's options for the session,
     /// which keeps it.
     async fn session_set(&self, change: &str) -> Result<String, String> {
-        let Some((name, value)) = change.split_once('=').filter(|(name, _)| !name.is_empty())
-        else {
-            return Err(format!(
-                "a change is name=value, such as effort=high, got {change:?}"
-            ));
-        };
-
+        let (name, value) = options::change(change)?;
         let (provider, source) = self.source(None)?;
         let offers = source.describe().await.map_err(words)?;
         let mut now = self.now();
@@ -547,65 +712,25 @@ impl Harness {
         Ok(format!("{}\n{applies}", left.said.join("\n")))
     }
 
-    /// Lists the changes `session-set` takes: for each option the empty
-    /// value of one that is chosen, which gives it back, and the values it
-    /// takes, the one in force marked. An option that takes any value comes
-    /// as its name, for the person to type the value.
+    /// Lists the changes `session-set` takes.
     async fn session_values(&self) -> Result<Answer, String> {
         let (provider, source) = self.source(None)?;
         let chosen = self.now().chosen.options.clone();
         let offers = source.describe().await.map_err(words)?;
-        let config = self.providers.set(&provider)?.config;
+        let config = self.configuration.provider(&provider)?.config;
 
         let in_force = over(
             configured(config.as_ref(), &offers).as_ref(),
             chosen.as_ref(),
         );
 
-        let mut values = Vec::new();
-
-        for option in &offers.options {
-            let name = &option.name;
-            let is_chosen = chosen.as_ref().is_some_and(|all| all.get(name).is_some());
-            let current = in_force.as_ref().and_then(|all| all.get(name)).map(plain);
-
-            let takes = takes(&*source, option)
-                .await
-                .map_err(|error| format!("the values of {name}: {error}"))?;
-
-            if takes.is_empty() {
-                let mut about = option.description.clone();
-
-                if is_chosen {
-                    about = marked("empty gives it back", &about);
-                }
-
-                if let Some(current) = current {
-                    about = marked(&format!("in force: {current}"), &about);
-                }
-
-                values.push(item(format!("{name}="), "", about));
-
-                continue;
-            }
-
-            if is_chosen {
-                let about = marked("empty: gives it back", &option.description);
-
-                values.push(item(format!("{name}="), "", about));
-            }
-
-            for each in takes {
-                let about = match &current {
-                    Some(current) if *current == each.value => {
-                        marked("in force", &each.description)
-                    }
-                    _ => each.description,
-                };
-
-                values.push(item(format!("{name}={}", each.value), each.label, about));
-            }
-        }
+        let values = changes(
+            &*source,
+            &offers.options,
+            in_force.as_ref(),
+            chosen.as_ref(),
+        )
+        .await?;
 
         if values.is_empty() {
             return Ok(format!("{provider} takes no options").into());
@@ -616,8 +741,8 @@ impl Harness {
 
     fn list_providers(&self) -> Result<Answer, String> {
         let values: Vec<Item> = self
-            .providers
-            .all()?
+            .configuration
+            .providers()?
             .into_iter()
             .map(|(name, about)| item(name, "", about))
             .collect();
@@ -629,7 +754,7 @@ impl Harness {
     /// the session uses and the one the provider starts with marked.
     async fn provider_models(&self, name: Option<&str>) -> Result<Answer, String> {
         let (name, source) = self.source(name)?;
-        let set = self.providers.set(&name)?.model;
+        let set = self.configuration.provider(&name)?.model;
         let offers = source.describe().await.map_err(words)?;
 
         let models = match &offers.model {
@@ -672,9 +797,65 @@ impl Harness {
     }
 }
 
+/// The changes `settings` take, as `name=value`: for each the empty value
+/// of one that is chosen, which gives it back, and the values it takes, the
+/// one in force marked. One that takes any value comes as its name, for the
+/// person to type the value.
+pub(crate) async fn changes(
+    source: &dyn Source,
+    settings: &[Choice],
+    in_force: Option<&Value>,
+    chosen: Option<&Value>,
+) -> Result<Vec<Item>, String> {
+    let mut values = Vec::new();
+
+    for setting in settings {
+        let name = &setting.name;
+        let is_chosen = chosen.is_some_and(|all| all.get(name).is_some());
+        let current = in_force.and_then(|all| all.get(name)).map(plain);
+
+        let takes = takes(source, setting)
+            .await
+            .map_err(|error| format!("the values of {name}: {error}"))?;
+
+        if takes.is_empty() {
+            let mut about = setting.description.clone();
+
+            if is_chosen {
+                about = marked("empty gives it back", &about);
+            }
+
+            if let Some(current) = current {
+                about = marked(&format!("in force: {current}"), &about);
+            }
+
+            values.push(item(format!("{name}="), "", about));
+
+            continue;
+        }
+
+        if is_chosen {
+            let about = marked("empty: gives it back", &setting.description);
+
+            values.push(item(format!("{name}="), "", about));
+        }
+
+        for each in takes {
+            let about = match &current {
+                Some(current) if *current == each.value => marked("in force", &each.description),
+                _ => each.description,
+            };
+
+            values.push(item(format!("{name}={}", each.value), each.label, about));
+        }
+    }
+
+    Ok(values)
+}
+
 /// The values something takes: both for a boolean, the fixed ones, or those
 /// its provider lists. What takes any value has none to list.
-async fn takes(source: &dyn Source, choice: &Choice) -> Result<Vec<Listing>, String> {
+pub(crate) async fn takes(source: &dyn Source, choice: &Choice) -> Result<Vec<Listing>, String> {
     let fixed: Vec<&str> = match choice.kind.as_str() {
         "boolean" => vec!["true", "false"],
         _ => choice.accepted.iter().map(String::as_str).collect(),
@@ -693,7 +874,22 @@ async fn takes(source: &dyn Source, choice: &Choice) -> Result<Vec<Listing>, Str
         .collect())
 }
 
-fn item(value: impl Into<String>, label: impl Into<String>, about: impl Into<String>) -> Item {
+/// What is listed, as the front end is told it.
+fn listed(values: Vec<Listing>) -> Vec<Item> {
+    values
+        .into_iter()
+        .map(|each| item(each.value, each.label, each.description))
+        .collect()
+}
+
+/// What a person is shown where a value is not set.
+pub(crate) const UNSET: &str = "(not set)";
+
+pub(crate) fn item(
+    value: impl Into<String>,
+    label: impl Into<String>,
+    about: impl Into<String>,
+) -> Item {
     Item {
         value: value.into(),
         label: label.into(),
@@ -703,7 +899,7 @@ fn item(value: impl Into<String>, label: impl Into<String>, about: impl Into<Str
 
 /// A description with a mark before it. A mark does not go in the label,
 /// which is the name a person knows a value by.
-fn marked(mark: &str, about: &str) -> String {
+pub(crate) fn marked(mark: &str, about: &str) -> String {
     if about.is_empty() {
         return mark.to_string();
     }

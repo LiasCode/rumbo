@@ -164,22 +164,26 @@ parts of one thing, and it adds nothing of its own to what a run does.
 
 **Harness** (`harness.rs`). What the host does for its front end. A run
 starts from what the session's entries add up to, with what it was asked
-added to them, or with the note that it goes on; the loop works on that
-with the provider and the tools; and the run's ending is left in the
-session. It answers what the session holds, what was asked in its
-directory, and what the provider offers. A harness is given the providers
-there are as things that answer and can be described, by name
-(`source.rs`), so it does not know that a provider is a process, nor where
-its configuration is kept. The options a request takes are laid one over
-another (`options.rs`): those the provider's configuration sets, then those
-chosen for the session, then those a run chooses for itself.
+added to them, or with the note that it goes on; the loop works on that with
+the provider and the tools; and the run's ending is left in the session. It
+answers what the session holds, what was asked in its directory, and what
+the provider offers. A harness is given what the user chose
+(`configuration.rs`), with the providers there are as things that answer and
+can be described, by name (`source.rs`), so it does not know that a provider
+is a process, nor where anything chosen is kept. It asks each time, so what
+is changed applies to the run after it. The options a request takes are laid
+one over another (`options.rs`): those the provider's configuration sets,
+then those chosen for the session, then those a run chooses for itself.
 
-**Functions** (`functions.rs`). What a person can ask of the harness
-itself, whatever the provider: how the session stands, to give it a title
-or make a branch of it, and to change its provider, its model, and its
-options. What is chosen is the session's, which keeps it, and applies to
-the runs that start after it: a run in progress ends with what it started
-with, also when its provider is not the session's any more.
+**Functions** (`functions.rs`, `providers.rs`). What a person can ask of the
+harness itself, whatever the provider: how the session stands, to give it a
+title or make a branch of it, and to change its provider, its model, and its
+options. What is chosen is the session's, which keeps it, and applies to the
+runs that start after it: a run in progress ends with what it started with,
+also when its provider is not the session's any more. What is set for every
+session, the settings of rumbo itself and those of each provider, is shown
+and changed here, too. Only a provider knows its settings, so it is started
+to say them, and a change is tried on it before it is kept.
 
 **Followers** (`followers.rs`, `told.rs`). The loop reports to one
 observer, and a run has two that follow it: the recorder of its session
@@ -199,16 +203,23 @@ under it is given what it needs, and reads nothing by itself.
 and be its host, or be the host of the front end that started it, in a new
 session or one that is continued.
 
-**What the user chose** (`home.rs`, `config.rs`). One file, in rumbo's one
-directory, that holds what somebody set and nothing else. It is the file
-the rumbo written in Go keeps, and this one only reads it. A key rumbo
-does not know is refused, so that a misspelled one is not ignored.
+**What the user chose** (`home.rs`, `config.rs`, `system.rs`, `chosen.rs`).
+One file, in rumbo's one directory, that holds what somebody set and nothing
+else. It is the file the rumbo written in Go keeps, so both read it the same
+way. It is read again whenever something in it is needed. A key rumbo does
+not know is refused, so that a misspelled one is not ignored.
 
-**Programs and plugins** (`programs.rs`, `plugins.rs`, `providers.rs`). A
-provider and a front end are programs rumbo starts, found by name: the one
-the user registered with its command, or the one a plugin brings, with what
-the user chose for it over what it comes with. A plugin is a directory whose
-manifest says the programs it brings.
+**Changing it** (`edit.rs`). The file is the user's, who writes in it by
+hand, so rumbo changes one value of its text and leaves the rest, comments
+included, as it was. What comes out is read again before it is kept: if it
+does not say exactly what was meant, the file is left alone and the person
+is told.
+
+**Programs and plugins** (`programs.rs`, `plugins.rs`). A provider and a
+front end are programs rumbo starts, found by name: the one the user
+registered with its command, or the one a plugin brings, with what the user
+chose for it over what it comes with. A plugin is a directory whose manifest
+says the programs it brings.
 
 **Start** (`start.rs`). What a start uses: the session it
 continues, its provider with the model and the options chosen, and the
@@ -244,21 +255,31 @@ Both protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
 crate of its own (`crates/jsonrpc`), which knows no layer, and what the
 messages say is each protocol's own.
 
+## The files rumbo keeps
+
+A file that is read to be written back, as what a session is and what the
+user chose are, is changed while its directory is held, and replaced in one
+step. That is a crate of its own (`crates/files`), which knows no layer, so
+every file is changed by the same rule: two processes do not lose each
+other's change, and nobody reads half of one. The rumbo written in Go holds
+the same directories.
+
 ## The operating system
 
-What differs between Linux, macOS, and Windows is kept in three places,
-each with a file per system, so the rest of the code is the same on all of
-them: how a program is started in a group of its own and that group
-stopped (`crates/procgroup`), which every layer that starts programs uses;
-the shell the shell tool runs, bash on Unix and PowerShell on Windows
+What differs between Linux, macOS, and Windows is kept in three places, each
+with a file per system, so the rest of the code is the same on all of them:
+how a program is started in a group of its own and that group stopped
+(`crates/procgroup`), which every layer that starts programs uses; the shell
+the shell tool runs, bash on Unix and PowerShell on Windows
 (`crates/core/src/tools/os`); and how a front end the host starts is given
-its ends of the protocol, as the file descriptors 3 and 4 on Unix and as
-two handles it inherits on Windows, which passes a program no descriptor
-past its three (`crates/frontend/src/os`). Two more are a file each: which
-file a process locks to have a session for itself, the entries themselves
-on Unix and a file beside them on Windows, where a locked file cannot be
-read by anyone else (`crates/session/src/os.rs`), and how the system asks
-the program to end (`crates/cli/src/signals.rs`).
+its ends of the protocol, as the file descriptors 3 and 4 on Unix and as two
+handles it inherits on Windows, which passes a program no descriptor past
+its three (`crates/frontend/src/os`). Three more are a file each: which file
+a process locks to have a session for itself, the entries themselves on Unix
+and a file beside them on Windows, where a locked file cannot be read by
+anyone else (`crates/session/src/os.rs`); how a directory is held, with a
+file in it on Windows, which cannot lock one (`crates/files/src/lib.rs`);
+and how the system asks the program to end (`crates/cli/src/signals.rs`).
 
 ## Rules the design depends on
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 
 use serde_json::{Map, Value};
@@ -22,6 +23,60 @@ pub struct Program {
     pub model: String,
     /// Its configuration, as an object, when it has one.
     pub config: Option<Value>,
+    /// The plugin that brings it, unless the user registered it.
+    pub plugin: Option<String>,
+}
+
+/// The names of the programs of a kind there are: those the plugins bring,
+/// those the file names, and the front end rumbo comes with.
+pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String>, Error> {
+    let mut names = plugins::names(config, home, kind)?;
+
+    match kind {
+        Kind::Provider => names.extend(config.providers.keys().cloned()),
+
+        Kind::Frontend => {
+            names.extend(config.frontends.keys().cloned());
+            names.insert(PLAIN.to_string());
+        }
+    }
+
+    Ok(names)
+}
+
+/// The program of a kind called `name`, of which the front end rumbo comes
+/// with has no command.
+pub fn program(config: &Config, home: &Home, kind: Kind, name: &str) -> Result<Program, Error> {
+    match kind {
+        Kind::Provider => provider(config, home, name),
+
+        Kind::Frontend => Ok(match frontend(config, home, name)? {
+            Frontend::Program(program) => program,
+            Frontend::Plain { config } => Program {
+                config,
+                ..Program::default()
+            },
+        }),
+    }
+}
+
+/// The fields of the configuration of a program the user set.
+pub fn own<'a>(config: &'a Config, kind: Kind, name: &str) -> Option<&'a Map<String, Value>> {
+    match kind {
+        Kind::Provider => config.providers.get(name)?.as_ref()?.config.as_ref(),
+        Kind::Frontend => config.frontends.get(name)?.as_ref()?.config.as_ref(),
+    }
+}
+
+/// The name of the plugin that brings the program of a kind called `name`,
+/// also when the user registered one in its place.
+pub fn bringer(
+    config: &Config,
+    home: &Home,
+    kind: Kind,
+    name: &str,
+) -> Result<Option<String>, Error> {
+    Ok(plugins::brought(config, home, kind, name)?.map(|(plugin, _)| plugin))
 }
 
 pub fn provider(config: &Config, home: &Home, name: &str) -> Result<Program, Error> {
@@ -108,7 +163,7 @@ fn started(
         });
     }
 
-    let Some(brought) = plugins::brought(config, home, kind, name)? else {
+    let Some((plugin, brought)) = plugins::brought(config, home, kind, name)? else {
         let file = home.config.display();
 
         return Err(Error::said(if registered {
@@ -129,6 +184,7 @@ fn started(
     Ok(Program {
         command: resolved(brought.command)?,
         config: Some(Value::Object(fields)).filter(|fields| fields != &Value::Object(Map::new())),
+        plugin: Some(plugin),
         ..Program::default()
     })
 }

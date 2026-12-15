@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rumbo-core.workspace = true
+rumbo-files.workspace = true
 rumbo-provider.workspace = true
 
 serde.workspace = true

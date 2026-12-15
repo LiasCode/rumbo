@@ -77,15 +77,15 @@ pub enum Kind {
     Frontend,
 }
 
-/// The program of a kind called `name` that a plugin brings, with its
-/// command as it is run where the plugin is. The plugins are looked at in
+/// The program of a kind called `name` that a plugin brings, after the name
+/// of the plugin, with its command as it is run where the plugin is. The plugins are looked at in
 /// the order of their names.
 pub fn brought(
     config: &Config,
     home: &Home,
     kind: Kind,
     name: &str,
-) -> Result<Option<Brought>, Error> {
+) -> Result<Option<(String, Brought)>, Error> {
     for (plugin, added) in &config.plugins {
         let (dir, mut programs) = programs(home, kind, plugin, added.as_ref())?;
 
@@ -99,7 +99,7 @@ pub fn brought(
             *word = word.replace(PLUGIN, &here);
         }
 
-        return Ok(Some(program));
+        return Ok(Some((plugin.clone(), program)));
     }
 
     Ok(None)

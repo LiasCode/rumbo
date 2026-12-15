@@ -233,6 +233,22 @@ impl FrontEnd {
         }
     }
 
+    /// Calls a function of the host, and returns its answer or its error.
+    async fn call(&mut self, name: &str, params: Value) -> Result<Value, String> {
+        let (answer, _) = self
+            .ask(
+                100,
+                "invoke",
+                json!({"target": "host", "name": name, "params": params}),
+            )
+            .await;
+
+        match answer["error"]["message"].as_str() {
+            Some(why) => Err(why.to_string()),
+            None => Ok(answer["result"].clone()),
+        }
+    }
+
     /// Closes the connection, and returns the exit code of the host.
     async fn close(mut self) -> Option<i32> {
         drop(self.writer);
@@ -430,6 +446,187 @@ async fn a_plugin_brings_a_provider_that_the_user_sets() {
 }
 
 #[tokio::test]
+async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
+    let command = canned("HOME", "canned");
+
+    let home = Home::new(&format!(
+        "# mine\nsystem:\n  default_provider: canned # at home\n  computer: on\n\n\
+         providers:\n  canned:\n    command: {command}\n    # a small one\n    model: small\n\
+         plugins:\n  team:\n    source: \"HOME/team\"\n"
+    ));
+
+    let plugin = home.path().join("team");
+    let config = home.path().join("config.yaml");
+    let written = || std::fs::read_to_string(&config).unwrap();
+    let begun = written();
+
+    std::fs::create_dir(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.yaml"),
+        "providers:\n  brought:\n    command: [/bin/brought]\n    config:\n      region: eu\n",
+    )
+    .unwrap();
+
+    replies(home.path(), "canned", &["Hello."]);
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+
+    for (name, params) in [
+        ("system-set", json!({"change": "max_tokens=700"})),
+        (
+            "provider-set",
+            json!({"provider": "canned", "change": "effort=high"}),
+        ),
+        (
+            "provider-set",
+            json!({"provider": "canned", "change": "model=big"}),
+        ),
+        (
+            "provider-add",
+            json!({"name": "second", "command": "/bin/none --fast"}),
+        ),
+    ] {
+        let answer = front.call(name, params).await;
+
+        match name {
+            "provider-add" => assert!(
+                answer
+                    .unwrap_err()
+                    .starts_with("the provider second was not registered: "),
+            ),
+            _ => drop(answer.unwrap()),
+        }
+    }
+
+    // Only what was changed is different, and what did not work is not
+    // there.
+    let changed = begun
+        .replace("  computer: on\n", "  computer: on\n  max_tokens: 700\n")
+        .replace(
+            "    model: small\n",
+            "    model: big\n    config:\n      effort: high\n",
+        );
+
+    assert_eq!(written(), changed);
+
+    // It applies to the next run of this very rumbo, but for the model,
+    // which is the session's since it started.
+    let (answer, _) = front.ask(1, "run", json!({"objective": "say hi"})).await;
+    let requests = home.requests("canned");
+    let sent = requests.last().unwrap();
+
+    assert_eq!(answer["result"]["status"], "done");
+    assert_eq!(sent["params"]["options"], json!({"effort": "high"}));
+    assert_eq!(sent["params"]["max_tokens"], 700);
+    assert_eq!(sent["params"]["model"], "small");
+
+    let shown = front.call("config", json!({})).await.unwrap();
+    let shown = shown["text"].as_str().unwrap();
+
+    for line in [
+        &["default_provider", "canned", "config.yaml"][..],
+        &["max_turns", "(not set)", "no limit"],
+        &["max_tokens", "700", "config.yaml"],
+        &[
+            "computer",
+            "on",
+            "config.yaml; this rumbo does not use it yet",
+        ],
+        &["brought", "/bin/brought, from the plugin team"],
+        &["region", "eu", "plugin team"],
+        &["effort", "high", "config.yaml"],
+        &["plain", "built in"],
+    ] {
+        let words = line.join(" ");
+
+        assert!(
+            shown
+                .lines()
+                .any(|shown| { shown.split_whitespace().collect::<Vec<_>>().join(" ") == words }),
+            "{words:?} is not in:\n{shown}"
+        );
+    }
+
+    for (name, params, why) in [
+        (
+            "system-set",
+            json!({"change": "max_turns=many"}),
+            "the setting max_turns must be a whole number, zero or more, got \"many\"",
+        ),
+        (
+            "system-set",
+            json!({"change": "max_turns="}),
+            "max_turns is not set in config.yaml, so there is nothing to give back",
+        ),
+        (
+            "system-set",
+            json!({"change": "computer=off"}),
+            "this rumbo does not use computer yet, so it does not change it; config.yaml can \
+             hold it for one that does",
+        ),
+        (
+            "provider-add",
+            json!({"name": "canned", "command": "/bin/x"}),
+            "the provider canned was not registered: config.yaml already has a provider canned; \
+             remove it first, or use another name",
+        ),
+        (
+            "provider-rm",
+            json!({"provider": "brought"}),
+            "the provider brought comes with the plugin team, with nothing of yours to remove",
+        ),
+    ] {
+        assert_eq!(front.call(name, params).await, Err(why.to_string()));
+    }
+
+    assert_eq!(written(), changed);
+
+    // What was chosen goes back to how it was, and a setting that names a
+    // program lists those there are.
+    let values = front.call("system-values", json!({})).await.unwrap();
+
+    assert_eq!(
+        values["values"][1],
+        json!({"value": "default_provider=brought", "description":
+               "provider a new session starts with, with the provider's model"})
+    );
+
+    for (name, params) in [
+        ("system-set", json!({"change": "max_tokens="})),
+        (
+            "provider-set",
+            json!({"provider": "canned", "change": "effort="}),
+        ),
+        (
+            "provider-set",
+            json!({"provider": "canned", "change": "model=small"}),
+        ),
+    ] {
+        front.call(name, params).await.unwrap();
+    }
+
+    assert_eq!(written(), begun);
+
+    front
+        .call("use", json!({"provider": "brought", "model": "tiny"}))
+        .await
+        .unwrap();
+
+    let removed = front
+        .call("provider-rm", json!({"provider": "canned"}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        removed["text"],
+        "removed the provider canned; a new session still starts with it, so choose another as \
+         default_provider"
+    );
+    assert!(!written().contains("providers:"));
+    assert_eq!(front.close().await, Some(0));
+}
+
+#[tokio::test]
 async fn what_is_wrong_is_said_before_anything_starts() {
     let home = Home::new(&with_canned("HOME"));
 
@@ -471,7 +668,7 @@ async fn what_is_wrong_is_said_before_anything_starts() {
         ),
         (
             vec!["serve", "-o", "effort=huge"],
-            "rumbo: the option effort is one of: low, high; got \"huge\"\n".to_string(),
+            "rumbo: effort is one of: low, high; got \"huge\"\n".to_string(),
         ),
         (
             vec!["-f", "tui", "go"],
