@@ -116,12 +116,16 @@ impl Config {
 }
 
 /// Reads a document written in YAML. One with nothing in it, or nothing
-/// but comments, holds the default.
+/// but comments, holds the default. On and off, and yes and no, are text,
+/// as the rumbo written in Go reads them: both have the same file.
 pub(crate) fn read<T>(written: &str) -> Result<T, serde_saphyr::Error>
 where
     T: Default + for<'de> Deserialize<'de>,
 {
-    Ok(serde_saphyr::from_str::<Option<T>>(written)?.unwrap_or_default())
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let read: Option<T> = serde_saphyr::from_str_with_options(written, options)?;
+
+    Ok(read.unwrap_or_default())
 }
 
 /// A key written with nothing after it is the same as leaving it out.

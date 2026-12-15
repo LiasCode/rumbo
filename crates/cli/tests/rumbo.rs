@@ -247,7 +247,7 @@ fn with_canned(home: &str) -> String {
         "system:\n  default_provider: canned\n  max_tokens: 900\n  max_turns: 30\n  \
          computer: on\n  compact_at: 50%\n\
          providers:\n  canned:\n    command: {}\n    model: small\n    \
-         config:\n      effort: low\n      base_url: http://localhost\n",
+         config:\n      effort: low\n      base_url: http://localhost\n      cache: on\n",
         canned(home, "canned")
     )
 }
@@ -283,7 +283,7 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
 
     assert_eq!(
         requests[0]["params"]["config"],
-        json!({"effort": "low", "base_url": "http://localhost"})
+        json!({"effort": "low", "base_url": "http://localhost", "cache": "on"})
     );
 
     assert_eq!(requests[1]["method"], "complete");
