@@ -1,0 +1,549 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rumbo_core::CancellationToken;
+use rumbo_jsonrpc::{self as jsonrpc, Incoming};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+
+use crate::host::{Finished, Host};
+use crate::run::Run;
+use crate::wire::{self, Attached, VERSION, said};
+
+/// Why a connection with a front end could not be opened, or ended badly.
+#[derive(Debug, thiserror::Error)]
+pub enum FrontendError {
+    #[error("the front end closed the connection before it answered initialize")]
+    Closed,
+    #[error("the front end refused to start: {0}")]
+    Refused(String),
+    #[error("the front end's answer to initialize could not be read: {0}")]
+    Unreadable(#[from] serde_json::Error),
+    #[error("front end {name:?} speaks protocol {theirs}, host speaks {VERSION}")]
+    Version { name: String, theirs: u32 },
+    #[error("the connection with the front end failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The host's end of the protocol with one front end, over whatever carries
+/// the lines: the front end's own streams when the host started it, or the
+/// host's stdin and stdout when the front end started the host.
+pub struct Connection {
+    lines: Lines<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
+    shared: Arc<Shared>,
+    name: String,
+    config: Option<Value>,
+}
+
+/// What the connection and the work it starts both reach.
+struct Shared {
+    outbox: Outbox,
+    /// The run in progress. A host is one session, which has one run at a
+    /// time.
+    running: Mutex<Option<Arc<Run>>>,
+    /// What gives up each request that is answered in the background, by
+    /// the id of the request.
+    calls: Mutex<HashMap<i64, CancellationToken>>,
+    /// Set to end the connection once the request in hand is answered.
+    stopped: AtomicBool,
+    /// Cancelled to end the connection at once.
+    quit: CancellationToken,
+}
+
+/// Reaches a connection from outside it: from the host's functions, and
+/// from what happens that no run did.
+#[derive(Clone)]
+pub struct Handle {
+    shared: Arc<Shared>,
+}
+
+impl Handle {
+    /// Tells the front end a diagnostic that belongs to no run, such as a
+    /// line of a provider's own output. `source` says whose it is.
+    pub fn log(&self, source: &'static str, text: &str) {
+        self.shared.outbox.event(&wire::Event {
+            kind: wire::EVENT_LOG,
+            text: Some(text),
+            source: Some(source),
+            ..wire::Event::default()
+        });
+    }
+
+    /// Ends the connection once the request in hand is answered, which
+    /// disconnects the front end. It is how a function of the host quits.
+    pub fn stop(&self) {
+        self.shared.stopped.store(true, Ordering::Release);
+    }
+
+    /// Ends the connection at once, as if the front end had closed it: the
+    /// run in progress is cancelled, and the connection is over when it
+    /// ends. It is how the host stops when the system asks it to.
+    pub fn shutdown(&self) {
+        self.shared.quit.cancel();
+    }
+}
+
+impl Connection {
+    /// Opens the connection: tells the front end that reads `writer` and
+    /// writes `reader` what it is attached to, and keeps what it answers.
+    /// The host speaks first.
+    pub async fn open<R, W>(
+        reader: R,
+        writer: W,
+        attached: &Attached,
+    ) -> Result<Self, FrontendError>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        let (lines, written) = mpsc::unbounded_channel();
+
+        tokio::spawn(write(writer, written));
+
+        let reader: Box<dyn AsyncRead + Send + Unpin> = Box::new(reader);
+
+        let mut connection = Self {
+            lines: BufReader::new(reader).lines(),
+            shared: Arc::new(Shared {
+                outbox: Outbox { lines },
+                running: Mutex::new(None),
+                calls: Mutex::new(HashMap::new()),
+                stopped: AtomicBool::new(false),
+                quit: CancellationToken::new(),
+            }),
+            name: String::new(),
+            config: None,
+        };
+
+        connection.greet(attached).await?;
+
+        Ok(connection)
+    }
+
+    /// What the front end calls itself.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The start configuration the front end said is in force: the one
+    /// given, with its own default for every field it was not given.
+    pub fn config(&self) -> Option<&Value> {
+        self.config.as_ref()
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// Does what the front end asks, with `host`, until the front end
+    /// closes the connection or the connection is told to end. The run in
+    /// progress is cancelled then, and waited for, and so is what is being
+    /// answered in the background.
+    pub async fn serve(mut self, host: Arc<dyn Host>) -> Result<(), FrontendError> {
+        let mut active = JoinSet::new();
+        let mut failed = None;
+
+        while !self.shared.stopped.load(Ordering::Acquire) {
+            let line = tokio::select! {
+                _ = self.shared.quit.cancelled() => break,
+                Some(_) = active.join_next(), if !active.is_empty() => continue,
+                line = self.lines.next_line() => line,
+            };
+
+            let line = match line {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(error) => {
+                    failed = Some(error);
+
+                    break;
+                }
+            };
+
+            // A line that is not a message is skipped, so a stray print
+            // does not break the connection.
+            if let Some(message) = Incoming::parse(&line) {
+                self.shared.answer(message, &host, &mut active).await;
+            }
+        }
+
+        self.shared.cancel(&wire::Cancel::default());
+
+        for call in self.shared.calls().values() {
+            call.cancel();
+        }
+
+        while active.join_next().await.is_some() {}
+
+        self.shared.outbox.close().await;
+
+        failed.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Performs the handshake that opens the connection.
+    async fn greet(&mut self, attached: &Attached) -> Result<(), FrontendError> {
+        const ID: i64 = 1;
+
+        let hello = wire::Initialize {
+            protocol: VERSION,
+            attached,
+        };
+
+        self.shared
+            .outbox
+            .line(jsonrpc::request(ID, wire::INITIALIZE, &hello));
+
+        let answer = loop {
+            let Some(line) = self.lines.next_line().await? else {
+                return Err(FrontendError::Closed);
+            };
+
+            match Incoming::parse(&line) {
+                Some(message) if message.method.is_none() && message.id == Some(ID) => {
+                    break message;
+                }
+                _ => {}
+            }
+        };
+
+        if let Some(error) = answer.error {
+            return Err(FrontendError::Refused(error.message));
+        }
+
+        let result = answer.result.as_ref().map_or("null", |result| result.get());
+        let result: wire::Initialized = serde_json::from_str(result)?;
+
+        if result.protocol != VERSION {
+            return Err(FrontendError::Version {
+                name: result.name,
+                theirs: result.protocol,
+            });
+        }
+
+        self.name = result.name;
+        self.config = result.config;
+
+        Ok(())
+    }
+}
+
+impl Shared {
+    /// Does what one message of the front end asks. What takes long is left
+    /// working in `active`, so the next message is read meanwhile.
+    async fn answer(
+        self: &Arc<Self>,
+        message: Incoming,
+        host: &Arc<dyn Host>,
+        active: &mut JoinSet<()>,
+    ) {
+        let missing = |text: &str| self.refuse(message.id, jsonrpc::METHOD_NOT_FOUND, text);
+
+        match message.method.as_deref() {
+            // The host asks nothing after it says hello, so an answer is to
+            // nothing.
+            None => {}
+
+            Some(wire::RUN) => self.start(&message, host, active),
+            Some(wire::STEER) => self.steer(&message),
+            Some(wire::CANCEL) => self.cancel(&message.params().unwrap_or_default()),
+            Some(wire::DESCRIBE) => self.describe(&message, host, active),
+            Some(wire::INVOKE) => self.invoke(&message, host).await,
+
+            Some(wire::HISTORY) => missing("this host keeps no history"),
+            Some(wire::RECALL) => missing("this host keeps nothing to recall"),
+            Some(wire::PROCESSES) => missing("this host does not say what its processes use"),
+            Some(method) => missing(&format!("unknown method: {method}")),
+        }
+    }
+
+    /// Accepts a run and leaves it working.
+    fn start(self: &Arc<Self>, message: &Incoming, host: &Arc<dyn Host>, active: &mut JoinSet<()>) {
+        // A run continues the last one or starts on something, never both.
+        let params = message.params::<wire::RunParams>().filter(|params| {
+            (params.objective.is_empty() && params.files.is_empty()) == params.resume
+        });
+
+        let (Some(id), Some(params)) = (message.id, params) else {
+            self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "run needs an id and either an objective, files, or resume",
+            );
+
+            return;
+        };
+
+        // Until the run is kept, so a cancel or a steer sent right after it
+        // finds it, and a second run does not start beside it.
+        let mut running = self.running();
+
+        if running.is_some() {
+            self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "a run is in progress; tell it with steer, or wait for it to end",
+            );
+
+            return;
+        }
+
+        let run = Arc::new(Run::new(self.outbox.clone(), id));
+
+        let work = match host.start(params, run.clone()) {
+            Ok(work) => work,
+            Err(error) => {
+                self.refuse(message.id, jsonrpc::INVALID_PARAMS, &error);
+
+                return;
+            }
+        };
+
+        *running = Some(run.clone());
+
+        let shared = self.clone();
+
+        active.spawn(async move {
+            // As a task of its own, so work that breaks ends its run and
+            // not the connection.
+            let finished = tokio::spawn(work).await.unwrap_or_else(|_| Finished {
+                session: None,
+                result: Err("the run stopped unexpectedly".to_string()),
+            });
+
+            let (status, error) = match finished.result {
+                _ if run.cancel().is_cancelled() => (wire::Status::Cancelled, None),
+                Ok(()) => (wire::Status::Done, None),
+                Err(error) => (wire::Status::Failed, Some(error)),
+            };
+
+            let result = wire::RunResult {
+                status,
+                error,
+                session: finished.session,
+            };
+
+            run.deafen();
+            *shared.running() = None;
+            shared.outbox.result(id, &result);
+        });
+    }
+
+    /// Keeps what the front end tells the run in progress, for the run to
+    /// take.
+    fn steer(&self, message: &Incoming) {
+        let params = message
+            .params::<wire::Steer>()
+            .filter(|params| !params.text.trim().is_empty() || !params.files.is_empty());
+
+        let (Some(id), Some(params)) = (message.id, params) else {
+            self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "steer needs an id and a text or files",
+            );
+
+            return;
+        };
+
+        match self.find(params.run) {
+            Some(run) => run.hold(id, said(&params.text, &params.files)),
+            None => self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "that run is not in progress; send it as a new task",
+            ),
+        }
+    }
+
+    /// Answers what the provider offers when the host knows, which may take
+    /// starting the provider, without holding up what comes after.
+    fn describe(
+        self: &Arc<Self>,
+        message: &Incoming,
+        host: &Arc<dyn Host>,
+        active: &mut JoinSet<()>,
+    ) {
+        let Some(id) = message.id else {
+            return;
+        };
+
+        let cancel = CancellationToken::new();
+        let shared = self.clone();
+        let host = host.clone();
+
+        shared.calls().insert(id, cancel.clone());
+
+        active.spawn(async move {
+            let described = tokio::select! {
+                _ = cancel.cancelled() => Err("cancelled before it finished".to_string()),
+                described = host.describe() => described,
+            };
+
+            shared.calls().remove(&id);
+
+            match described {
+                Ok(described) => shared.outbox.result(id, &described),
+                Err(error) => shared.outbox.failure(id, jsonrpc::INTERNAL, &error),
+            }
+        });
+    }
+
+    /// Calls a function of the host, which is answered before the next
+    /// message is read.
+    async fn invoke(&self, message: &Incoming, host: &Arc<dyn Host>) {
+        let Some(id) = message.id else {
+            return;
+        };
+
+        let Some(params) = message
+            .params::<wire::Invoke>()
+            .filter(|params| !params.name.is_empty())
+        else {
+            self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "invoke needs the name of a function",
+            );
+
+            return;
+        };
+
+        if params.target != wire::TARGET_HOST {
+            self.refuse(
+                message.id,
+                jsonrpc::INVALID_PARAMS,
+                "this host calls only its own functions; name them with the host target",
+            );
+
+            return;
+        }
+
+        let answer = tokio::select! {
+            _ = self.quit.cancelled() => return,
+            answer = host.function(&params.name, params.params) => answer,
+        };
+
+        match answer {
+            Ok(answer) => self.outbox.result(id, &answer),
+            Err(error) => self.outbox.failure(id, jsonrpc::INTERNAL, &error),
+        }
+    }
+
+    /// Answers a request with why it is not done. A notification is not
+    /// answered.
+    fn refuse(&self, id: Option<i64>, code: i64, message: &str) {
+        if let Some(id) = id {
+            self.outbox.failure(id, code, message);
+        }
+    }
+
+    /// Stops what a cancel names: a request answered in the background, or
+    /// the run in progress, which a cancel that names no run means too.
+    fn cancel(&self, cancel: &wire::Cancel) {
+        if cancel.invoke != 0 {
+            if let Some(call) = self.calls().get(&cancel.invoke) {
+                call.cancel();
+            }
+
+            return;
+        }
+
+        if let Some(run) = self.find(cancel.run) {
+            run.cancel().cancel();
+        }
+    }
+
+    /// The run in progress, when it is the one whose request had `id`, or
+    /// when `id` is zero, which names whichever is.
+    fn find(&self, id: i64) -> Option<Arc<Run>> {
+        self.running()
+            .clone()
+            .filter(|run| id == 0 || run.id() == id)
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<Arc<Run>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn calls(&self) -> MutexGuard<'_, HashMap<i64, CancellationToken>> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Where the lines for the front end are left. A task of its own writes
+/// them, in the order they were left, so what reports a run never waits for
+/// the front end to read.
+#[derive(Clone)]
+pub(crate) struct Outbox {
+    lines: mpsc::UnboundedSender<Out>,
+}
+
+enum Out {
+    Line(String),
+    /// Nothing else is written. It is answered once all before it was.
+    Close(oneshot::Sender<()>),
+}
+
+impl Outbox {
+    pub fn result<T: Serialize>(&self, id: i64, result: &T) {
+        self.line(jsonrpc::result(id, result));
+    }
+
+    pub fn failure(&self, id: i64, code: i64, message: &str) {
+        self.line(jsonrpc::failure(id, code, message));
+    }
+
+    pub fn event(&self, event: &wire::Event<'_>) {
+        self.line(jsonrpc::notification(wire::EVENT, event));
+    }
+
+    fn line(&self, line: serde_json::Result<String>) {
+        if let Ok(line) = line {
+            let _ = self.lines.send(Out::Line(line));
+        }
+    }
+
+    /// Waits until everything left so far is written, and closes the
+    /// connection.
+    async fn close(&self) {
+        let (done, closed) = oneshot::channel();
+
+        if self.lines.send(Out::Close(done)).is_ok() {
+            let _ = closed.await;
+        }
+    }
+}
+
+/// Writes the lines left for the front end until the connection is closed.
+async fn write<W: AsyncWrite + Unpin>(mut writer: W, mut lines: mpsc::UnboundedReceiver<Out>) {
+    // A failed write means the front end is gone. The connection ends on
+    // its own then, when nothing more can be read, and the rest is dropped.
+    let mut gone = false;
+
+    while let Some(out) = lines.recv().await {
+        match out {
+            Out::Line(line) if !gone => gone = put(&mut writer, &line).await.is_err(),
+            Out::Line(_) => {}
+
+            Out::Close(done) => {
+                let _ = writer.shutdown().await;
+                let _ = done.send(());
+
+                return;
+            }
+        }
+    }
+}
+
+async fn put<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> std::io::Result<()> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+
+    writer.flush().await
+}

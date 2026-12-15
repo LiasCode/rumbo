@@ -204,6 +204,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rumbo-frontend"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rumbo-core",
+ "rumbo-jsonrpc",
+ "rumbo-provider",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "rumbo-jsonrpc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rumbo-procgroup"
 version = "0.1.0"
 dependencies = [
@@ -217,6 +239,7 @@ dependencies = [
  "async-trait",
  "nix",
  "rumbo-core",
+ "rumbo-jsonrpc",
  "rumbo-procgroup",
  "serde",
  "serde_json",

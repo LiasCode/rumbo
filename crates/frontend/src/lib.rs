@@ -1,0 +1,22 @@
+//! How a person reaches rumbo. A front end is the program a person uses: it
+//! sends objectives and shows what the agent does. This layer is the host's
+//! side of it: the connection that speaks the Agent Frontend Protocol with
+//! a front end ([`Connection`]), what the host does for one ([`Host`]), and
+//! each run a front end asks for ([`Run`]), which is what the loop of the
+//! core reports to and hears from, so the loop never knows what kind of
+//! front end is attached.
+//!
+//! The protocol is specified in `docs/frontend-protocol.md`.
+
+mod connection;
+mod host;
+mod run;
+mod wire;
+
+pub use connection::{Connection, FrontendError, Handle};
+pub use host::{Finished, Host, Work};
+pub use run::Run;
+pub use wire::{
+    Attached, Described, HostResult, Item, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, VERSION,
+    said,
+};

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rumbo_core::OnText;
+use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -14,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::provider::ProviderError;
-use crate::wire::{self, Description, Incoming};
+use crate::wire::{self, Description};
 
 /// How long a provider gets to answer after a cancel or a shutdown.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
@@ -266,7 +267,7 @@ where
             let _ = call.replies.send(Reply::Done(result));
         };
 
-        let request = match wire::request(id, call.method, &call.params) {
+        let request = match jsonrpc::request(id, call.method, &call.params) {
             Ok(request) => request,
             Err(error) => {
                 done(Err(ProviderError::Failed(error.to_string())));
@@ -291,7 +292,7 @@ where
                 // The provider is asked to stop, and still has to answer, so
                 // the next request finds the lines where it expects them.
                 _ = call.replies.closed(), if deadline.is_none() => {
-                    if let Ok(cancel) = wire::notification(wire::CANCEL, &wire::Cancel { id }) {
+                    if let Ok(cancel) = jsonrpc::notification(wire::CANCEL, &wire::Cancel { id }) {
                         let _ = self.write(&cancel).await;
                     }
 
@@ -309,13 +310,13 @@ where
 
                     // A line that is not a message is skipped, so a stray
                     // print does not break the connection.
-                    let Ok(message) = serde_json::from_str::<Incoming>(&line) else {
+                    let Some(message) = Incoming::parse(&line) else {
                         continue;
                     };
 
                     match message.method.as_deref() {
                         Some(wire::DELTA) => {
-                            if let Some(delta) = params::<wire::Delta>(&message) && delta.id == id {
+                            if let Some(delta) = message.params::<wire::Delta>() && delta.id == id {
                                 let _ = call.replies.send(Reply::Text(delta.text));
                             }
                         }
@@ -345,9 +346,9 @@ where
             return;
         };
 
-        let refusal = wire::refusal(
+        let refusal = jsonrpc::failure(
             request,
-            wire::CODE_INVALID_PARAMS,
+            jsonrpc::INVALID_PARAMS,
             "there is no one to ask: the question belongs to no function in progress",
         );
 
@@ -362,7 +363,7 @@ where
 
         let id = self.last_id;
 
-        let Ok(request) = wire::request(id, wire::SHUTDOWN, &wire::Empty {}) else {
+        let Ok(request) = jsonrpc::request(id, wire::SHUTDOWN, &wire::Empty {}) else {
             return;
         };
 
@@ -372,9 +373,10 @@ where
 
         let answered = async {
             while let Ok(Some(line)) = self.lines.next_line().await {
-                let answer = serde_json::from_str::<Incoming>(&line);
+                let answer = Incoming::parse(&line);
 
-                if answer.is_ok_and(|message| message.method.is_none() && message.id == Some(id)) {
+                if answer.is_some_and(|message| message.method.is_none() && message.id == Some(id))
+                {
                     break;
                 }
             }
@@ -396,10 +398,6 @@ async fn expired(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-fn params<T: DeserializeOwned>(message: &Incoming) -> Option<T> {
-    serde_json::from_str(message.params.as_ref()?.get()).ok()
 }
 
 /// What an answer says: its result, or why there is none.
@@ -678,7 +676,7 @@ mod tests {
         let declined = peer.read().await;
 
         assert_eq!(declined["id"], 7);
-        assert_eq!(declined["error"]["code"], wire::CODE_INVALID_PARAMS);
+        assert_eq!(declined["error"]["code"], jsonrpc::INVALID_PARAMS);
 
         peer.send(json!({"jsonrpc": "2.0", "id": 2, "result": null}))
             .await;

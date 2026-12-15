@@ -1,0 +1,216 @@
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rumbo_core::{CancellationToken, Event, Inbox, Observer};
+use rumbo_jsonrpc as jsonrpc;
+use rumbo_provider::{Listener, Report};
+use serde_json::value::RawValue;
+
+use crate::connection::Outbox;
+use crate::wire;
+
+const ENDED: &str = "the run ended before this reached the model; send it as a new task";
+
+/// One run a front end asked for, while it works. It is what the loop
+/// reports to and hears from: it sends what the run does as events that
+/// name the run, and holds what the front end tells the run until the loop
+/// takes it. It is told what the run's requests cost, too.
+pub struct Run {
+    outbox: Outbox,
+    /// The id of the run's request, which is how the front end names it.
+    id: i64,
+    cancel: CancellationToken,
+    state: Mutex<State>,
+}
+
+struct State {
+    /// The session the run works in, once it is known.
+    session: Option<String>,
+    /// What the front end told the run and the loop has not taken yet.
+    held: VecDeque<Held>,
+    /// The requests of what the loop took and has not said it recorded, in
+    /// the order it took them.
+    taken: VecDeque<i64>,
+    /// Whether the run still takes what it is told: from when it is
+    /// accepted until it ends.
+    listening: bool,
+}
+
+/// Something the front end told the run, and the request to answer once the
+/// model was told.
+struct Held {
+    id: i64,
+    said: String,
+}
+
+impl Run {
+    pub(crate) fn new(outbox: Outbox, id: i64) -> Self {
+        Self {
+            outbox,
+            id,
+            cancel: CancellationToken::new(),
+            state: Mutex::new(State {
+                session: None,
+                held: VecDeque::new(),
+                taken: VecDeque::new(),
+                listening: true,
+            }),
+        }
+    }
+
+    /// The id of the run's request.
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// Is cancelled when the front end cancels the run, or goes away. The
+    /// work of the run stops then.
+    pub fn cancel(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
+    /// Names the session the run works in, for the events from then on. A
+    /// run that starts a session learns it only once the session is made.
+    pub fn attach(&self, session: &str) {
+        self.state().session = Some(session.to_string());
+    }
+
+    /// Keeps what the front end told the run until the loop takes it.
+    pub(crate) fn hold(&self, id: i64, said: String) {
+        let mut state = self.state();
+
+        if state.listening {
+            state.held.push_back(Held { id, said });
+        } else {
+            self.outbox.failure(id, jsonrpc::INVALID_PARAMS, ENDED);
+        }
+    }
+
+    /// Stops taking what the run is told, when the run ends. What the model
+    /// was not told it never will be, so those requests fail.
+    pub(crate) fn deafen(&self) {
+        let mut state = self.state();
+        let state = &mut *state;
+
+        state.listening = false;
+
+        let held = state.held.drain(..).map(|held| held.id);
+
+        for id in state.taken.drain(..).chain(held) {
+            self.outbox.failure(id, jsonrpc::INVALID_PARAMS, ENDED);
+        }
+    }
+
+    fn send(&self, event: wire::Event<'_>) {
+        let state = self.state();
+
+        self.outbox.event(&wire::Event {
+            run: Some(self.id),
+            session: state.session.as_deref(),
+            ..event
+        });
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Observer for Run {
+    fn event(&self, event: Event<'_>) {
+        match event {
+            Event::Text(text) => self.send(wire::Event {
+                kind: wire::EVENT_TEXT,
+                text: Some(text),
+                ..wire::Event::default()
+            }),
+
+            Event::ToolStarted(call) => self.send(wire::Event {
+                kind: wire::EVENT_TOOL_STARTED,
+                name: Some(&call.name),
+                args: Some(raw(&call.args)),
+                ..wire::Event::default()
+            }),
+
+            Event::ToolFinished { call, result, .. } => self.send(wire::Event {
+                kind: wire::EVENT_TOOL_FINISHED,
+                name: Some(&call.name),
+                result: Some(&result.text),
+                failed: result.is_error,
+                ..wire::Event::default()
+            }),
+
+            // The model was told, so the front end is: the loop tells what
+            // it took in the order it took it.
+            Event::Steered(_) => {
+                if let Some(id) = self.state().taken.pop_front() {
+                    self.outbox.result(id, &wire::Empty {});
+                }
+            }
+
+            Event::Notice(text) => self.send(wire::Event {
+                kind: wire::EVENT_LOG,
+                text: Some(text),
+                source: Some(wire::SOURCE_HOST),
+                ..wire::Event::default()
+            }),
+
+            // The front end has the answer already, in the pieces it came
+            // in, and what the harness tells the model is not for a person.
+            Event::Answered { .. } | Event::Told(_) => {}
+        }
+    }
+}
+
+impl Inbox for Run {
+    fn take(&self) -> Vec<String> {
+        let mut state = self.state();
+        let state = &mut *state;
+
+        state
+            .held
+            .drain(..)
+            .map(|held| {
+                state.taken.push_back(held.id);
+
+                held.said
+            })
+            .collect()
+    }
+}
+
+impl Listener for Run {
+    fn report(&self, report: Report<'_>) {
+        match report {
+            Report::Answered {
+                usage,
+                context_window,
+                ..
+            } => self.send(wire::Event {
+                kind: wire::EVENT_TURN,
+                usage: Some(usage),
+                context: Some(usage.input + usage.cache_read + usage.cache_write + usage.output),
+                window: context_window,
+                ..wire::Event::default()
+            }),
+
+            Report::Retrying { error, wait } => {
+                let text = format!("request failed ({error}); retrying in {} s", wait.as_secs());
+
+                self.send(wire::Event {
+                    kind: wire::EVENT_LOG,
+                    text: Some(&text),
+                    source: Some(wire::SOURCE_HOST),
+                    ..wire::Event::default()
+                });
+            }
+        }
+    }
+}
+
+/// The arguments of a call as the model wrote them. What is not JSON, as
+/// those of an answer that was cut, travels as a JSON string.
+fn raw(args: &str) -> Box<RawValue> {
+    RawValue::from_string(args.to_string())
+        .unwrap_or_else(|_| serde_json::value::to_raw_value(args).unwrap_or_default())
+}

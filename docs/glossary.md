@@ -48,6 +48,24 @@ is sent again after a pause, a few times.
 **Listener.** What is told the reports of the provider layer: what each
 request cost, and the requests that are sent again.
 
+**Diagnostic.** A line for the person that no model wrote: what a provider
+writes to its stderr, or a notice of the loop. A front end is told it as a
+log.
+
+**Front end.** The program a person uses: it sends objectives and shows
+what the agent does. The host speaks the Agent Frontend Protocol with it.
+
+**Host.** The process that runs the loop for a front end, and owns the
+tools and the providers. It shows nothing itself.
+
+**Objective.** What a person asks a run for, in their words, with the paths
+of the files they gave with it.
+
+**Function of the host.** Something a person can ask of the host itself,
+whatever the provider, such as quitting. The host describes its functions
+as a provider describes its own, so a front end offers them without
+knowing them beforehand.
+
 **Tool.** One capability offered to the model, declared by a name, a
 description, and the schema of its arguments.
 

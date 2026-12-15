@@ -20,80 +20,6 @@ pub(crate) const ASK: &str = "ask";
 /// request that did not fit in the model's context.
 pub(crate) const CODE_TRANSIENT: i64 = 1;
 pub(crate) const CODE_OVERFLOW: i64 = 2;
-pub(crate) const CODE_INVALID_PARAMS: i64 = -32602;
-
-/// A message the host writes: a request when it has an id and a method, a
-/// notification when it has a method alone, and an answer to a request of
-/// the provider's when it has an id and an error.
-#[derive(Serialize)]
-struct Outgoing<'a, P> {
-    jsonrpc: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    method: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    params: Option<&'a P>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Failure>,
-}
-
-pub(crate) fn request<P: Serialize>(
-    id: i64,
-    method: &str,
-    params: &P,
-) -> serde_json::Result<String> {
-    serde_json::to_string(&Outgoing {
-        jsonrpc: "2.0",
-        id: Some(id),
-        method: Some(method),
-        params: Some(params),
-        error: None,
-    })
-}
-
-pub(crate) fn notification<P: Serialize>(method: &str, params: &P) -> serde_json::Result<String> {
-    serde_json::to_string(&Outgoing {
-        jsonrpc: "2.0",
-        id: None,
-        method: Some(method),
-        params: Some(params),
-        error: None,
-    })
-}
-
-/// The answer that declines the request `id` of the provider's.
-pub(crate) fn refusal(id: i64, code: i64, message: &str) -> serde_json::Result<String> {
-    serde_json::to_string(&Outgoing::<()> {
-        jsonrpc: "2.0",
-        id: Some(id),
-        method: None,
-        params: None,
-        error: Some(Failure {
-            code,
-            message: message.to_string(),
-        }),
-    })
-}
-
-/// A message the provider wrote: an answer when it has no method, and a
-/// notification or a request of its own when it has one.
-#[derive(Deserialize)]
-pub(crate) struct Incoming {
-    pub id: Option<i64>,
-    pub method: Option<String>,
-    pub params: Option<Box<RawValue>>,
-    pub result: Option<Box<RawValue>>,
-    pub error: Option<Failure>,
-}
-
-/// A JSON-RPC error.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Failure {
-    pub code: i64,
-    #[serde(default)]
-    pub message: String,
-}
 
 #[derive(Serialize)]
 pub(crate) struct InitializeParams<'a> {
@@ -168,6 +94,11 @@ pub struct Function {
     /// agree to before it is called.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub confirm: String,
+    /// What a function of the host acts on, so a front end can list them
+    /// apart. A provider's functions are all the provider's, and leave it
+    /// empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// Whether the function is there to list the values another takes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lists: bool,

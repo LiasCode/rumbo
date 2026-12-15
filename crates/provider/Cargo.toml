@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rumbo-core.workspace = true
+rumbo-jsonrpc.workspace = true
 rumbo-procgroup.workspace = true
 
 async-trait.workspace = true

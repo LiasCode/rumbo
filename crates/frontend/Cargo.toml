@@ -1,0 +1,24 @@
+[package]
+name = "rumbo-frontend"
+description = "How a person reaches rumbo: the host side of the Agent Frontend Protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-jsonrpc.workspace = true
+rumbo-provider.workspace = true
+
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-std", "test-util"] }

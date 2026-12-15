@@ -5,11 +5,11 @@ built in layers, each a crate of its own, so what a layer may know of the
 others is what its dependencies say: a layer depends on the ones under it,
 and never the other way.
 
-There are two layers so far: the core, which is the loop and the tools,
-and on it the providers, which are how the loop reaches a model. What comes
-next is built on them, each as a layer of its own: keeping conversations as
-sessions, and the front ends a person uses, with the protocol that lets
-users bring their own.
+There are three layers so far: the core, which is the loop and the tools;
+on it the providers, which are how the loop reaches a model; and on both
+the front ends, which are how a person reaches the loop. What comes next is
+built on them, each as a layer of its own: keeping conversations as
+sessions, and the program that puts the layers together.
 
 ## The core
 
@@ -80,6 +80,43 @@ here, after a pause, a few times. What the loop does not know of a request,
 what it cost and that it was sent again, is reported to a `Listener`, as
 the loop reports to its `Observer`.
 
+## The front ends
+
+The front end layer (`crates/frontend`) is how a person reaches the loop. A
+front end is the program a person uses: it sends objectives and shows what
+the agent does. The host speaks the Agent Frontend Protocol with it, which
+[frontend-protocol.md](frontend-protocol.md) specifies, over whatever
+carries the lines. As with providers, that boundary is what lets users
+bring their own, in any language, and the ones that will come with rumbo
+cross the same protocol. The layer knows how to talk with a front end, and
+nothing of what a run does.
+
+**Connection** (`connection.rs`). The host's end of the protocol with one
+front end. The host speaks first, and says what the front end is attached
+to; from then on the front end asks, and is answered in the order it asked,
+but for what takes long, a run or a description of the provider, which is
+left working while the next request is read. A host has one run at a time.
+When the front end closes the connection, the run in progress is cancelled
+and waited for, and the host's work for that front end is over.
+
+**Run** (`run.rs`). One run a front end asked for, while it works. It is
+what the loop reports to and hears from: the loop's `Observer` and its
+`Inbox`, and the provider layer's `Listener`. What they tell it becomes
+events that name the run. What the front end tells the run waits there
+until the loop takes it, and is answered once the model was told, so a
+front end knows whether its words arrived.
+
+**Host** (`host.rs`). What the layer needs from what is built on it: the
+work of a run, what the provider offers, and the functions of the host,
+which are what a person can ask of the host itself, whatever the provider.
+A program puts the loop and a provider behind it.
+
+## The framing of the protocols
+
+Both protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
+crate of its own (`crates/jsonrpc`), which knows no layer, and what the
+messages say is each protocol's own.
+
 ## The operating system
 
 What differs between Linux, macOS, and Windows is kept in two places, each
@@ -92,9 +129,9 @@ shell the shell tool runs, bash on Unix and PowerShell on Windows
 ## Rules the design depends on
 
 **A layer knows only the layers under it.** The core knows no other layer,
-and the providers know only the core. What a layer above needs from the
-loop it gets through the traits the core defines, and what it needs the
-loop to know it puts in the conversation.
+the providers know only the core, and the front ends know those two. What
+a layer above needs from the loop it gets through the traits the core
+defines, and what it needs the loop to know it puts in the conversation.
 
 **The request is the conversation and nothing else.** The loop sends the
 system prompt, the messages, and the tool declarations as they are, and
@@ -138,6 +175,15 @@ processes it started.
 speaks the protocol on its stdin and stdout, and stops it; it does not know
 which model API is behind it. A provider that stops answering is stopped,
 and nothing the host starts outlives the host.
+
+**A front end is reached only through the protocol.** Everything a person
+should see is an event or an answer: no layer writes to the terminal, which
+is the front end's own. What reports a run never waits for the front end to
+read, and a front end that is gone ends its run instead of holding it.
+
+**A person's words are answered when the model was told.** What a front
+end tells a run is answered once it is in the conversation, and fails when
+the run ended first, so no word is lost without the person knowing.
 
 **It runs on Linux, macOS, and Windows.** Code that depends on the system
 lives only where the architecture says it does, and everything else uses
