@@ -16,7 +16,7 @@ mod tool;
 pub mod tools;
 
 pub use agent::{Agent, Event, Inbox, Observer, RunError};
-pub use conversation::{Conversation, INTERRUPTED};
+pub use conversation::{Conversation, INTERRUPTED, said};
 pub use message::{Block, Message, Role, ToolCall, ToolResult};
 pub use model::{Model, ModelError, OnText, Request, Response, Stop};
 pub use prompt::SYSTEM_PROMPT;

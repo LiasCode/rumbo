@@ -157,17 +157,33 @@ pub(crate) struct Cancel {
 #[derive(Serialize)]
 pub(crate) struct Empty {}
 
-/// A message as it travels. It differs from the core's in its tool calls,
-/// whose arguments travel as the JSON the model wrote and not as text.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct WireMessage {
-    pub role: Role,
-    pub content: Vec<WireBlock>,
+/// A message as it travels, and as it is written wherever one is kept. It
+/// differs from the core's in its tool calls, whose arguments travel as the
+/// JSON the model wrote and not as text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireMessage {
+    pub(crate) role: Role,
+    pub(crate) content: Vec<WireBlock>,
+}
+
+impl WireMessage {
+    /// The message as the core knows it, without the blocks of a type the
+    /// core does not have.
+    pub fn into_message(self) -> Message {
+        Message {
+            role: self.role,
+            content: self
+                .content
+                .into_iter()
+                .filter_map(WireBlock::into_block)
+                .collect(),
+        }
+    }
 }
 
 /// A block as it travels: which of its fields it has depends on its type.
-#[derive(Default, Serialize, Deserialize)]
-pub(crate) struct WireBlock {
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WireBlock {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,7 +260,7 @@ fn travelling(args: &str) -> Box<RawValue> {
 impl WireBlock {
     /// The block as the core knows it, or nothing for one of a type it does
     /// not have.
-    pub fn into_block(self) -> Option<Block> {
+    pub(crate) fn into_block(self) -> Option<Block> {
         match self.kind.as_str() {
             TEXT => Some(Block::Text {
                 text: self.text.unwrap_or_default(),

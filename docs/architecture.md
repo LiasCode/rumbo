@@ -5,11 +5,11 @@ built in layers, each a crate of its own, so what a layer may know of the
 others is what its dependencies say: a layer depends on the ones under it,
 and never the other way.
 
-There are three layers so far: the core, which is the loop and the tools;
-on it the providers, which are how the loop reaches a model; and on both
-the front ends, which are how a person reaches the loop. What comes next is
-built on them, each as a layer of its own: keeping conversations as
-sessions, and the program that puts the layers together.
+There are four layers so far: the core, which is the loop and the tools;
+on it the providers, which are how the loop reaches a model; and on both,
+beside each other, the front ends, which are how a person reaches the loop,
+and the sessions, which are how a conversation is kept. What comes next is
+the program that puts them together.
 
 ## The core
 
@@ -111,6 +111,37 @@ work of a run, what the provider offers, and the functions of the host,
 which are what a person can ask of the host itself, whatever the provider.
 A program puts the loop and a provider behind it.
 
+## The sessions
+
+The session layer (`crates/session`) is how a conversation is kept. A
+session is one conversation and the record of the runs that made it:
+entries that are only ever appended, in files a person can read, in the
+form rumbo has always written them, so the sessions of the version written
+in Go go on here. The layer knows nothing of front ends: what it tells of
+a session, whoever shows it turns into what it shows.
+
+**Store** (`store.rs`, `session.rs`). The sessions on the disk. Each is a
+directory of its own under the user's data: what the session is, and its
+entries, one to a line. A process opens a session for itself alone, and
+only then appends to it; each entry is on the disk before anything depends
+on it.
+
+**Entries and transcript** (`entry.rs`, `transcript.rs`). What an entry
+records, and what the entries of a session add up to: the conversation a
+model is sent, what the last run was asked, and whether it finished. This
+is the single place that turns a session into a conversation.
+
+**Recorder** (`recorder.rs`). Keeps a run in its session as it happens. It
+is one more `Observer` of the loop and `Listener` of the provider layer:
+each thing they report that is added to the conversation becomes an entry,
+with what the answer cost and who gave it. The loop does not know it is
+kept.
+
+**History** (`history.rs`). Tells what a session holds as its runs told it
+while they worked, so a session that is opened again can be shown as if
+every run had been followed. What a person asked in the sessions of a
+directory is told too, so it can be brought back to them.
+
 ## The framing of the protocols
 
 Both protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
@@ -124,14 +155,18 @@ with a file per system, so the rest of the code is the same on all of them:
 how a program is started in a group of its own and that group stopped
 (`crates/procgroup`), which every layer that starts programs uses, and the
 shell the shell tool runs, bash on Unix and PowerShell on Windows
-(`crates/core/src/tools/os`).
+(`crates/core/src/tools/os`). The sessions have one more, in one file
+(`crates/session/src/os.rs`): which file a process locks to have a session
+for itself, the entries themselves on Unix and a file beside them on
+Windows, where a locked file cannot be read by anyone else.
 
 ## Rules the design depends on
 
 **A layer knows only the layers under it.** The core knows no other layer,
-the providers know only the core, and the front ends know those two. What
-a layer above needs from the loop it gets through the traits the core
-defines, and what it needs the loop to know it puts in the conversation.
+the providers know only the core, and the front ends and the sessions each
+know those two and not each other. What a layer above needs from the loop
+it gets through the traits the core defines, and what it needs the loop to
+know it puts in the conversation.
 
 **The request is the conversation and nothing else.** The loop sends the
 system prompt, the messages, and the tool declarations as they are, and
@@ -175,6 +210,26 @@ processes it started.
 speaks the protocol on its stdin and stdout, and stops it; it does not know
 which model API is behind it. A provider that stops answering is stopped,
 and nothing the host starts outlives the host.
+
+**History is append-only.** Entries are never edited or deleted. What
+changes what the model is sent, a new system prompt or a summary that
+replaces the conversation, is a new entry.
+
+**The conversation is rebuilt from the entries and nothing else.** A run
+starts from what its session's entries add up to, and what the loop adds
+is recorded as it reports it, so the entries of a session always add up to
+the conversation its last run ended with, and a session reproduces what
+the model was sent at every turn.
+
+**Every run leaves its ending in the session.** A run closes with a note:
+done, failed, or cancelled. A run without one was killed. That is what
+makes continuing it possible, and why a failure is never only on the
+screen.
+
+**A session is one process's at a time.** A process holds a lock on a
+session while it works in it, which the system drops when the process
+dies, however it dies. Two processes cannot interleave entries into a
+history that neither of them sent.
 
 **A front end is reached only through the protocol.** Everything a person
 should see is an event or an answer: no layer writes to the terminal, which

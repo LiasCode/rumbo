@@ -52,6 +52,27 @@ request cost, and the requests that are sent again.
 writes to its stderr, or a notice of the loop. A front end is told it as a
 log.
 
+**Session.** One conversation and the record of the runs that made it,
+kept on the disk. It belongs to the directory it was started in.
+
+**Entry.** One record of a session's history: something added to the
+conversation, the system prompt in force, or a note. Entries are only ever
+appended.
+
+**Note.** An entry that is not part of the conversation: how a run ended,
+or that a request was sent again. The model is never sent it.
+
+**Resume.** To continue a session's last run where it stopped, when it
+failed, was cancelled, or its process died. The model is told that it was
+interrupted, and goes on with the same objective.
+
+**Compaction.** An entry that replaces everything the model saw before it
+with a summary. This rumbo reads the ones a session holds and does not
+write them yet.
+
+**History.** What a session holds, told as its runs told it while they
+worked.
+
 **Front end.** The program a person uses: it sends objectives and shows
 what the agent does. The host speaks the Agent Frontend Protocol with it.
 

@@ -194,16 +194,12 @@ impl Listener for Run {
                 ..wire::Event::default()
             }),
 
-            Report::Retrying { error, wait } => {
-                let text = format!("request failed ({error}); retrying in {} s", wait.as_secs());
-
-                self.send(wire::Event {
-                    kind: wire::EVENT_LOG,
-                    text: Some(&text),
-                    source: Some(wire::SOURCE_HOST),
-                    ..wire::Event::default()
-                });
-            }
+            Report::Retrying { .. } => self.send(wire::Event {
+                kind: wire::EVENT_LOG,
+                text: report.notice().as_deref(),
+                source: Some(wire::SOURCE_HOST),
+                ..wire::Event::default()
+            }),
         }
     }
 }

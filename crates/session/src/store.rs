@@ -1,0 +1,358 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::entry::{Entry, Record};
+use crate::session::Session;
+use crate::{clock, os};
+
+pub(crate) const SESSION_FILE: &str = "session.json";
+pub(crate) const ENTRIES_FILE: &str = "entries.jsonl";
+
+/// Why something could not be done with a session.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("session {0} not found")]
+    NotFound(String),
+    #[error("session {0} is in use by another rumbo process")]
+    Locked(String),
+    #[error("nothing to resume: the last run of this session finished")]
+    NothingToResume,
+    /// A file of a session does not hold what it should.
+    #[error("{}: {why}", path.display())]
+    Unreadable { path: PathBuf, why: String },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+/// What a session is. `dir` is the directory it was started in and works
+/// in, which is what sessions are listed and continued by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Info {
+    pub id: String,
+    pub dir: String,
+    pub title: String,
+    /// The provider and the model the session uses.
+    pub provider: String,
+    pub model: String,
+    /// The values of the provider's options chosen in the session.
+    pub options: Option<Value>,
+    /// The session a branch started from, and the last of its entries the
+    /// branch took.
+    pub parent: Option<String>,
+    pub parent_seq: Option<u64>,
+    pub created: SystemTime,
+    /// When the session was last used.
+    pub used: SystemTime,
+}
+
+/// What a new session starts as.
+#[derive(Debug, Clone, Default)]
+pub struct New {
+    pub dir: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub options: Option<Value>,
+}
+
+/// The sessions, in files a person can read. Each is a directory of its
+/// own under `sessions`, named by the session's id:
+///
+/// ```text
+/// sessions/<id>/session.json    what the session is, and what it chose
+/// sessions/<id>/entries.jsonl   its entries, one to a line, only appended
+/// ```
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+/// `session.json`. The session's id is its directory's name.
+#[derive(Serialize, Deserialize)]
+struct Described {
+    dir: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    options: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_seq: Option<u64>,
+    created_at: String,
+}
+
+impl Store {
+    /// The store whose sessions are under the directory `data`, which does
+    /// not have to exist: it is made when the first session is.
+    pub fn new(data: impl Into<PathBuf>) -> Self {
+        Self {
+            root: data.into().join("sessions"),
+        }
+    }
+
+    /// Makes a session, and opens it for this process alone.
+    pub fn create(&self, new: New) -> Result<Session, SessionError> {
+        os::private_dir(&self.root)?;
+
+        let created = clock::now();
+
+        let described = Described {
+            dir: new.dir,
+            title: new.title,
+            provider: new.provider,
+            model: new.model,
+            options: new.options,
+            parent: None,
+            parent_seq: None,
+            created_at: clock::write(created),
+        };
+
+        // It is made under another name and then renamed, so it is only
+        // ever seen whole.
+        let staging = tempfile::Builder::new()
+            .prefix(".new-")
+            .tempdir_in(&self.root)?;
+
+        let entries = File::create(staging.path().join(ENTRIES_FILE))?;
+
+        entries.set_modified(created)?;
+        drop(entries);
+
+        let mut described_file = File::create(staging.path().join(SESSION_FILE))?;
+
+        described_file.write_all(&written(&described)?)?;
+        described_file.sync_all()?;
+        drop(described_file);
+
+        // An id another session has is tried again, since a directory does
+        // not take the place of one that holds something.
+        loop {
+            let id = new_id();
+
+            match fs::rename(staging.path(), self.root.join(&id)) {
+                Ok(()) => {
+                    // The directory is the session's now, not one to clean.
+                    let _ = staging.keep();
+
+                    return self.open(&id);
+                }
+                Err(_) if self.root.join(&id).exists() => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Opens a session for this process alone, until what it returns is
+    /// dropped or the process ends: two processes that append to one
+    /// session would interleave their entries into a history neither sent.
+    pub fn open(&self, id: &str) -> Result<Session, SessionError> {
+        let info = self.session(id)?;
+
+        Session::open(info, self.dir(id)?)
+    }
+
+    /// What the session `id` is.
+    pub fn session(&self, id: &str) -> Result<Info, SessionError> {
+        let dir = self.dir(id)?;
+        let path = dir.join(SESSION_FILE);
+
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(SessionError::NotFound(id.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        let unreadable = |why: String| SessionError::Unreadable {
+            path: path.clone(),
+            why,
+        };
+
+        let described: Described =
+            serde_json::from_str(&raw).map_err(|error| unreadable(error.to_string()))?;
+
+        let created = clock::read(&described.created_at)
+            .ok_or_else(|| unreadable(format!("created_at: {:?}", described.created_at)))?;
+
+        // A session was last used when its entries last changed: each
+        // append sets that time itself.
+        let used = fs::metadata(dir.join(ENTRIES_FILE))
+            .and_then(|entries| entries.modified())
+            .map_or(created, |changed| changed.max(created));
+
+        Ok(Info {
+            id: id.to_string(),
+            dir: described.dir,
+            title: described.title,
+            provider: described.provider,
+            model: described.model,
+            options: described.options,
+            parent: described.parent,
+            parent_seq: described.parent_seq,
+            created,
+            used,
+        })
+    }
+
+    /// The sessions of the directory `dir`, or of every directory, most
+    /// recently used first.
+    pub fn sessions(&self, dir: Option<&str>) -> Result<Vec<Info>, SessionError> {
+        let listed = match fs::read_dir(&self.root) {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+
+        let mut sessions = Vec::new();
+
+        for each in listed {
+            let each = each?;
+            let name = each.file_name();
+
+            // What starts with a dot is a session being made or deleted.
+            let Some(id) = name.to_str().filter(|id| !id.starts_with('.')) else {
+                continue;
+            };
+
+            if !each.file_type()?.is_dir() {
+                continue;
+            }
+
+            match self.session(id) {
+                Ok(session) if dir.is_none_or(|dir| session.dir == dir) => sessions.push(session),
+                Ok(_) => {}
+                // One another process deleted since the directory was read.
+                Err(SessionError::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        sessions.sort_by(|a, b| (b.used, b.created, &b.id).cmp(&(a.used, a.created, &a.id)));
+
+        Ok(sessions)
+    }
+
+    /// The entries of a session, oldest first. A session that is not there
+    /// has none.
+    pub fn entries(&self, id: &str) -> Result<Vec<Entry>, SessionError> {
+        let Ok(dir) = self.dir(id) else {
+            return Ok(Vec::new());
+        };
+
+        Ok(read_entries(&dir.join(ENTRIES_FILE))?.0)
+    }
+
+    /// Whether a process holds the session, this one included.
+    pub fn in_use(&self, id: &str) -> Result<bool, SessionError> {
+        match self.open(id) {
+            Ok(_) => Ok(false),
+            Err(SessionError::Locked(_)) => Ok(true),
+            // A session that is not there is held by nobody.
+            Err(SessionError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// What a person asked in the sessions of the directory `dir`: the
+    /// objectives, and what was said to runs while they worked, most recent
+    /// first and each once, up to `limit`.
+    pub fn recall(&self, dir: &str, limit: usize) -> Result<Vec<String>, SessionError> {
+        // Each text is kept once, at the last time it was said.
+        let mut latest: HashMap<String, SystemTime> = HashMap::new();
+
+        for session in self.sessions(Some(dir))? {
+            for entry in self.entries(&session.id)? {
+                let (Record::User(said) | Record::Steer(said)) = entry.record else {
+                    continue;
+                };
+
+                if said.text.is_empty() {
+                    continue;
+                }
+
+                let time = latest.entry(said.text).or_insert(entry.time);
+
+                *time = entry.time.max(*time);
+            }
+        }
+
+        let mut asked: Vec<_> = latest.into_iter().collect();
+
+        asked.sort_by(|a, b| (b.1, &a.0).cmp(&(a.1, &b.0)));
+        asked.truncate(limit);
+
+        Ok(asked.into_iter().map(|(text, _)| text).collect())
+    }
+
+    /// The directory of a session. A name that could be anything but a
+    /// directory of sessions is no session's.
+    fn dir(&self, id: &str) -> Result<PathBuf, SessionError> {
+        if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) {
+            return Err(SessionError::NotFound(id.to_string()));
+        }
+
+        Ok(self.root.join(id))
+    }
+}
+
+/// `session.json` as it is written, for a person to read.
+fn written(described: &Described) -> serde_json::Result<Vec<u8>> {
+    let mut written = serde_json::to_vec_pretty(described)?;
+
+    written.push(b'\n');
+
+    Ok(written)
+}
+
+/// The id of a new session: eight hexadecimal digits that nothing chose.
+fn new_id() -> String {
+    // The state of a hasher is the randomness the standard library has.
+    let random = RandomState::new().build_hasher().finish();
+
+    format!("{:08x}", random as u32)
+}
+
+/// Reads the entries in the file at `path`, and says how many of its bytes
+/// they take. A last line without its end is one a process died writing:
+/// it is no entry, and is left out of both.
+pub(crate) fn read_entries(path: &Path) -> Result<(Vec<Entry>, u64), SessionError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+        Err(error) => return Err(error.into()),
+    };
+
+    let mut entries = Vec::new();
+    let mut whole = 0;
+
+    for (number, line) in raw.split_inclusive('\n').enumerate() {
+        let Some(ended) = line.strip_suffix('\n') else {
+            break;
+        };
+
+        let entry = Entry::decode(ended).map_err(|why| SessionError::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("line {}: {why}", number + 1),
+        })?;
+
+        entries.push(entry);
+        whole += line.len() as u64;
+    }
+
+    Ok((entries, whole))
+}

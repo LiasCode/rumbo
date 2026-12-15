@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{Agent, Conversation, SYSTEM_PROMPT, Tool};
+use rumbo_core::{Agent, Conversation, SYSTEM_PROMPT, Tool, said};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, Handle, Host, HostResult, Run, RunParams,
-    SOURCE_PROVIDER, State, Work, said,
+    SOURCE_PROVIDER, State, Work,
 };
 use rumbo_provider::{Function, Pool, ProviderModel, RETRY_WAITS};
 use serde_json::Value;

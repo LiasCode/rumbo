@@ -18,5 +18,4 @@ pub use host::{Finished, Host, Work};
 pub use run::Run;
 pub use wire::{
     Attached, Described, HostResult, Item, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, VERSION,
-    said,
 };

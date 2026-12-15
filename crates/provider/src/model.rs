@@ -36,6 +36,20 @@ pub enum Report<'a> {
     },
 }
 
+impl Report<'_> {
+    /// What a person is told of it, when it is something they should know
+    /// that no answer says.
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            Report::Answered { .. } => None,
+            Report::Retrying { error, wait } => Some(format!(
+                "request failed ({error}); retrying in {} s",
+                wait.as_secs()
+            )),
+        }
+    }
+}
+
 /// Is told what happens to the requests of a run.
 pub trait Listener: Send + Sync {
     fn report(&self, report: Report<'_>);

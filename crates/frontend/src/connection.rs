@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rumbo_core::CancellationToken;
+use rumbo_core::{CancellationToken, said};
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::Serialize;
 use serde_json::Value;
@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 
 use crate::host::{Finished, Host};
 use crate::run::Run;
-use crate::wire::{self, Attached, VERSION, said};
+use crate::wire::{self, Attached, VERSION};
 
 /// Why a connection with a front end could not be opened, or ended badly.
 #[derive(Debug, thiserror::Error)]

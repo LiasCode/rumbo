@@ -110,6 +110,27 @@ impl Conversation {
     }
 }
 
+/// What the model reads of what a person said: the text, and a line that
+/// names each file given with it, which the model reads with its tools when
+/// it needs to.
+pub fn said(text: &str, files: &[String]) -> String {
+    let mut said = text.to_string();
+
+    for (index, file) in files.iter().enumerate() {
+        if index == 0 && !said.is_empty() {
+            said.push('\n');
+        }
+
+        if !said.is_empty() {
+            said.push('\n');
+        }
+
+        said.push_str(&format!("[file given: {file}]"));
+    }
+
+    said
+}
+
 impl From<Vec<Message>> for Conversation {
     fn from(messages: Vec<Message>) -> Self {
         Self { messages }

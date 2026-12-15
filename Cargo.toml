@@ -18,6 +18,7 @@ rumbo-core = { path = "crates/core" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
 rumbo-procgroup = { path = "crates/procgroup" }
 rumbo-provider = { path = "crates/provider" }
+rumbo-session = { path = "crates/session" }
 
 async-trait = "0.1.92"
 memchr = "2.8.4"
@@ -26,5 +27,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+time = { version = "0.3.55", features = ["parsing"] }
 tokio = "1.54.2"
 tokio-util = "0.7.20"

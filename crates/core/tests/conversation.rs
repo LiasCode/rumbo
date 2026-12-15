@@ -1,4 +1,4 @@
-use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, ToolCall, ToolResult};
+use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, ToolCall, ToolResult, said};
 
 fn call(id: &str) -> Block {
     Block::ToolCall(ToolCall {
@@ -89,5 +89,22 @@ fn messages_kept_elsewhere_make_the_same_conversation() {
     assert_eq!(
         restored.into_messages()[2].content,
         [Block::ToolResult(result("a", INTERRUPTED, true))]
+    );
+}
+
+#[test]
+fn the_files_a_person_gives_are_named_after_what_they_said() {
+    let files = ["a.png".to_string(), "/tmp/b.pdf".to_string()];
+
+    assert_eq!(said("look", &[]), "look");
+
+    assert_eq!(
+        said("look", &files),
+        "look\n\n[file given: a.png]\n[file given: /tmp/b.pdf]"
+    );
+
+    assert_eq!(
+        said("", &files),
+        "[file given: a.png]\n[file given: /tmp/b.pdf]"
     );
 }

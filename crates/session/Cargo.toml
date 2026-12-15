@@ -1,0 +1,24 @@
+[package]
+name = "rumbo-session"
+description = "How rumbo keeps a conversation: sessions of entries that are only ever appended"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-provider.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "signal", "sync"] }
