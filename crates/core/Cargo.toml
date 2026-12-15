@@ -10,14 +10,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-async-trait = "0.1.92"
-memchr = "2.8.4"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
-tempfile = "3.27.0"
-thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["fs", "macros", "process", "rt", "sync", "time"] }
-tokio-util = "0.7.20"
+rumbo-procgroup.workspace = true
 
-[target."cfg(unix)".dependencies]
-nix = { version = "0.32.0", features = ["signal"] }
+async-trait.workspace = true
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+
+# The tests ask the system whether a process group is still there.
+[target."cfg(unix)".dev-dependencies]
+nix.workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "rumbo-provider"
+description = "How rumbo reaches a model: the host side of the Agent Provider Protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-procgroup.workspace = true
+
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+# The tests ask the system whether a process is still there.
+[target."cfg(unix)".dev-dependencies]
+nix.workspace = true

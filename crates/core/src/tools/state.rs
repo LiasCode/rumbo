@@ -6,7 +6,6 @@ use std::time::SystemTime;
 
 use tempfile::TempDir;
 
-use super::os;
 use crate::tool::ToolError;
 
 /// What the tools share.
@@ -105,7 +104,7 @@ impl Jobs {
     pub fn stop_all(&self) {
         // A group that already ended is not there to stop, which is fine.
         for group in lock(&self.groups).drain(..) {
-            os::kill(group);
+            rumbo_procgroup::kill(group);
         }
     }
 }

@@ -20,6 +20,34 @@ turns.
 **Model.** What answers a conversation with its next message. The core
 knows it only as that.
 
+**Provider.** A program that turns a conversation into the model's next
+message. The host starts it as a process and speaks the Agent Provider
+Protocol with it. It is the only part that knows a model API, and the one
+that keeps the credentials for it.
+
+**Pool.** The processes of one provider, started as the requests that run
+at once need them.
+
+**Option.** A value a provider accepts with a request, beyond the model,
+such as how thorough the model is. The provider describes its options, and
+the host sends the chosen values without knowing what they mean.
+
+**Usage.** The tokens of one request, as the provider counted them: those
+it read from its cache, those it wrote there, the rest of what was sent,
+and those of the answer.
+
+**Context window.** How many tokens the model's context holds, when the
+provider says.
+
+**Transient failure.** A failure of a request that can succeed unchanged
+later, such as a rate limit or a provider process that died. The request
+is sent again after a pause, a few times.
+
+**Overflow.** A request that did not fit in the model's context.
+
+**Listener.** What is told the reports of the provider layer: what each
+request cost, and the requests that are sent again.
+
 **Tool.** One capability offered to the model, declared by a name, a
 description, and the schema of its arguments.
 

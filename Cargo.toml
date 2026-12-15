@@ -12,3 +12,17 @@ repository = "https://github.com/LiasCode/rumbo"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.dependencies]
+rumbo-core = { path = "crates/core" }
+rumbo-procgroup = { path = "crates/procgroup" }
+
+async-trait = "0.1.92"
+memchr = "2.8.4"
+nix = { version = "0.32.0", features = ["signal"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = "1.54.2"
+tokio-util = "0.7.20"

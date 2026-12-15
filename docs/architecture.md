@@ -5,10 +5,11 @@ built in layers, each a crate of its own, so what a layer may know of the
 others is what its dependencies say: a layer depends on the ones under it,
 and never the other way.
 
-The core is the first layer, and so far the only one. What is built on it
-comes next, each as a layer of its own: keeping conversations as sessions,
-reaching models through providers, and the front ends a person uses, with
-the protocols that let users bring their own.
+There are two layers so far: the core, which is the loop and the tools,
+and on it the providers, which are how the loop reaches a model. What comes
+next is built on them, each as a layer of its own: keeping conversations as
+sessions, and the front ends a person uses, with the protocol that lets
+users bring their own.
 
 ## The core
 
@@ -48,23 +49,60 @@ has seen, so it cannot replace a file whole without knowing what is in it,
 the processes left running in the background, and the files the tools save
 for the model. All of it goes when the tools do.
 
-**The operating system** (`tools/os`). What differs between Linux, macOS,
-and Windows is kept in one place, with a file per system, so the rest of
-the code is the same on all of them: the shell the shell tool runs, bash on
-Unix and PowerShell on Windows, and how a program is started in a group of
-its own and that group stopped.
+## The providers
+
+The provider layer (`crates/provider`) is the only way to reach a model. A
+provider is a program that turns a conversation into the model's next
+message; the host starts it as a process of its own and speaks the Agent
+Provider Protocol with it, which [protocol.md](protocol.md) specifies. That
+boundary is what lets users bring their own: a provider can be written in
+any language, and the ones that will come with rumbo cross the same
+protocol and get no shortcut. Credentials belong to the provider, which
+keeps them where it chooses; the host keeps none.
+
+**Provider** (`provider.rs`). What a provider is to the host: it is asked
+for one message, with the model, the conversation, and the options chosen,
+and answers with the message, what the request cost, and how large the
+model's context is. A failure says whether sending the request again can
+help.
+
+**Process and pool** (`process.rs`, `connection.rs`, `pool.rs`). A provider
+process, and as many of them as the requests that run at once need. A
+process answers one request at a time; any of them can answer any request,
+since every request carries the whole conversation, so one that died is
+replaced by the next request. What a provider writes to its stderr is its
+diagnostics, which are passed on for the person.
+
+**The loop's model** (`model.rs`). A provider with what was chosen for it,
+the model, the options, and the limit on an answer, is what the loop asks
+for each message. A request that failed for a passing reason is sent again
+here, after a pause, a few times. What the loop does not know of a request,
+what it cost and that it was sent again, is reported to a `Listener`, as
+the loop reports to its `Observer`.
+
+## The operating system
+
+What differs between Linux, macOS, and Windows is kept in two places, each
+with a file per system, so the rest of the code is the same on all of them:
+how a program is started in a group of its own and that group stopped
+(`crates/procgroup`), which every layer that starts programs uses, and the
+shell the shell tool runs, bash on Unix and PowerShell on Windows
+(`crates/core/src/tools/os`).
 
 ## Rules the design depends on
 
-**A layer knows only the layers under it.** The core depends on no other
-part of rumbo. What a layer above needs from the loop it gets through the
-traits the core defines, and what it needs the loop to know it puts in the
-conversation.
+**A layer knows only the layers under it.** The core knows no other layer,
+and the providers know only the core. What a layer above needs from the
+loop it gets through the traits the core defines, and what it needs the
+loop to know it puts in the conversation.
 
 **The request is the conversation and nothing else.** The loop sends the
 system prompt, the messages, and the tool declarations as they are, and
-adds nothing on the way. Anything that should influence the model must be
-in the conversation first.
+adds nothing on the way. The provider layer adds only what was chosen for
+the provider, the model, its options, and the limit on the answer, and
+sends the rest as it got it: the arguments of a tool call go back to a
+provider as it wrote them, to the byte. Anything that should influence the
+model must be in the conversation first.
 
 **Each request extends the one before.** The system prompt is constant, the
 tools are declared in an order that does not change, and the conversation
@@ -92,8 +130,14 @@ windows, and long command output is reduced to its beginning and end, with
 the whole of it saved to a file the model can search while the tools last.
 
 **A cancel stops the work, not only the wait for it.** A request that is
-cancelled is dropped, and a command that is cancelled, or that runs out of
-time, is stopped together with the processes it started.
+cancelled is dropped, which tells its provider to stop, and a command that
+is cancelled, or that runs out of time, is stopped together with the
+processes it started.
+
+**A provider is reached only through the protocol.** The host starts it,
+speaks the protocol on its stdin and stdout, and stops it; it does not know
+which model API is behind it. A provider that stops answering is stopped,
+and nothing the host starts outlives the host.
 
 **It runs on Linux, macOS, and Windows.** Code that depends on the system
 lives only where the architecture says it does, and everything else uses

@@ -119,7 +119,7 @@ impl Bash {
             .stdout(log.try_clone()?)
             .stderr(log);
 
-        os::own(&mut command);
+        rumbo_procgroup::own(command.as_std_mut());
 
         let mut child = command.spawn().map_err(could_not_start)?;
 
@@ -182,7 +182,7 @@ async fn shell(
         .stdout(writer.try_clone()?)
         .stderr(writer);
 
-    os::own(&mut command);
+    rumbo_procgroup::own(command.as_std_mut());
 
     let mut child = command.spawn()?;
 
@@ -244,7 +244,7 @@ struct Group(Option<u32>);
 impl Group {
     fn kill(&mut self) {
         if let Some(group) = self.0.take() {
-            os::kill(group);
+            rumbo_procgroup::kill(group);
         }
     }
 

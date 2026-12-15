@@ -1,6 +1,5 @@
-//! What differs between operating systems, kept here so the tools are the
-//! same on all of them: the shell the shell tool runs, and how a program is
-//! started in a group of its own and that group stopped.
+//! What differs between operating systems for the tools, kept here so they
+//! are the same on all of them: the shell the shell tool runs.
 
 #[cfg(unix)]
 mod unix;
@@ -10,9 +9,9 @@ mod windows;
 use tokio::process::Command;
 
 #[cfg(unix)]
-pub(crate) use unix::{SHELL, kill, own, stop_hint};
+pub(crate) use unix::{SHELL, stop_hint};
 #[cfg(windows)]
-pub(crate) use windows::{SHELL, kill, own, stop_hint};
+pub(crate) use windows::{SHELL, stop_hint};
 
 /// The shell the system has.
 pub(crate) struct Shell {

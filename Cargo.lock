@@ -194,12 +194,35 @@ dependencies = [
  "async-trait",
  "memchr",
  "nix",
+ "rumbo-procgroup",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rumbo-procgroup"
+version = "0.1.0"
+dependencies = [
+ "nix",
+]
+
+[[package]]
+name = "rumbo-provider"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "nix",
+ "rumbo-core",
+ "rumbo-procgroup",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
