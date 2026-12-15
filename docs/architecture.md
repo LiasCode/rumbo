@@ -45,8 +45,10 @@ trait.
 **Tools** (`tool.rs`, `tools/`). What the model can do: read, write, and
 edit files, and run commands. The set is small because every declared tool
 costs tokens on every request, and a shell already reaches everything else.
-A result is text. `read` reads every file the same way, as text, whatever
-kind it is. The tools keep a little state: a record of the files the model
+A result is text, and can show images with it. `read` reads every file the
+same way, as text, whatever kind it is. While it works, a tool can tell the
+person how it goes and ask them something, through an `Asker` the loop is
+given. The tools keep a little state: a record of the files the model
 has seen, so it cannot replace a file whole without knowing what is in it,
 the processes left running in the background, and the files the tools save
 for the model. All of it goes when the tools do.
@@ -108,8 +110,8 @@ and asks them while it works, as a sign-in does. The host carries both
 without reading them, and records neither the questions nor the answers.
 
 **Run** (`run.rs`). One run a front end asked for, while it works. It is
-what the loop reports to and hears from: the loop's `Observer` and its
-`Inbox`, and the provider layer's `Listener`. What they tell it becomes
+what the loop reports to and hears from: the loop's `Observer`, its `Inbox`,
+and its `Asker`, and the provider layer's `Listener`. What they tell it becomes
 events that name the run. What the front end tells the run waits there
 until the loop takes it, and is answered once the model was told, so a
 front end knows whether its words arrived.

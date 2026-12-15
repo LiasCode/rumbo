@@ -1,14 +1,12 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
 use super::state::State;
 use super::{decode, named, resolve, schema};
-use crate::tool::{Tool, ToolDef, ToolError};
+use crate::tool::{Output, Tool, ToolDef, ToolError, Work};
 
 /// Creates or replaces a whole file.
 pub(crate) struct Write {
@@ -45,14 +43,9 @@ impl Tool for Write {
         }
     }
 
-    async fn run(
-        &self,
-        dir: &Path,
-        args: &str,
-        _cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
+    async fn run(&self, work: &Work<'_>, args: &str) -> Result<Output, ToolError> {
         let input: Input = decode(args)?;
-        let path = resolve(dir, &input.path)?;
+        let path = resolve(work.dir, &input.path)?;
 
         // Replacing a file whole discards whatever is in it, so the model
         // has to know what that is. edit needs no such rule: its exact match
@@ -75,6 +68,7 @@ impl Tool for Write {
             "wrote {} ({} lines)",
             input.path,
             input.content.matches('\n').count() + 1
-        ))
+        )
+        .into())
     }
 }

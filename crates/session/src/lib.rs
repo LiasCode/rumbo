@@ -18,10 +18,11 @@ mod summary;
 mod transcript;
 
 pub use entry::{
-    Assistant, Compaction, Context, Entry, Note, NoteKind, Outcome, Record, Said, Section, System,
+    Assistant, Compaction, Context, Entry, Note, NoteKind, Outcome, Record, Section, System,
 };
 pub use history::{COMPACTED, Told, history};
 pub use recorder::{Recorder, Stamp};
+pub use rumbo_core::Said;
 pub use session::{Ending, Session};
 pub use store::{Info, New, SessionError, Store};
 pub use summary::{Point, Summary, points, summarize};

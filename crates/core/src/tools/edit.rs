@@ -1,15 +1,13 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use memchr::memmem;
 use serde::Deserialize;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
 use super::state::State;
 use super::{decode, named, resolve, schema};
-use crate::tool::{Tool, ToolDef, ToolError};
+use crate::tool::{Output, Tool, ToolDef, ToolError, Work};
 
 /// Replaces one exact piece of text in a file.
 pub(crate) struct Edit {
@@ -51,14 +49,9 @@ impl Tool for Edit {
         }
     }
 
-    async fn run(
-        &self,
-        dir: &Path,
-        args: &str,
-        _cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
+    async fn run(&self, work: &Work<'_>, args: &str) -> Result<Output, ToolError> {
         let input: Input = decode(args)?;
-        let path = resolve(dir, &input.path)?;
+        let path = resolve(work.dir, &input.path)?;
 
         if input.old.is_empty() {
             return Err(ToolError::new("old is empty; use write to create a file"));
@@ -111,10 +104,6 @@ impl Tool for Edit {
         // file.
         self.state.seen.record(&path);
 
-        Ok(format!(
-            "edited {} ({} replacement(s))",
-            input.path,
-            found.len()
-        ))
+        Ok(format!("edited {} ({} replacement(s))", input.path, found.len()).into())
     }
 }

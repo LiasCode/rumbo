@@ -53,7 +53,7 @@ pub fn points(entries: &[Entry]) -> Vec<Point> {
         .filter_map(|entry| match &entry.record {
             Record::User(said) => Some(Point {
                 seq: entry.seq,
-                text: said.said(),
+                text: said.words(),
             }),
             _ => None,
         })

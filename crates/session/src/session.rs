@@ -3,10 +3,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use rumbo_core::Conversation;
+use rumbo_core::{Conversation, Said};
 use serde_json::Value;
 
-use crate::entry::{Entry, Note, NoteKind, Record, Said, System};
+use crate::entry::{Entry, Note, NoteKind, Record, System};
 use crate::store::{self, ENTRIES_FILE, Info, SessionError, read_entries};
 use crate::transcript::{RESUMED, State, build};
 use crate::{clock, os};
@@ -173,6 +173,7 @@ impl Session {
         self.append(Record::User(Said {
             text: text.to_string(),
             files: files.to_vec(),
+            ..Said::default()
         }))?;
 
         Ok(self.state()?.conversation)
@@ -188,10 +189,7 @@ impl Session {
 
         self.prepare(system)?;
 
-        self.append(Record::Harness(Said {
-            text: RESUMED.to_string(),
-            files: Vec::new(),
-        }))?;
+        self.append(Record::Harness(RESUMED.into()))?;
 
         Ok(self.state()?.conversation)
     }

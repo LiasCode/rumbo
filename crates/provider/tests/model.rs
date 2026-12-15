@@ -61,7 +61,7 @@ impl Provider for Script {
             && self.streams
         {
             for block in &completion.content {
-                if let Block::Text { text } = block {
+                if let Block::Text { text, .. } = block {
                     on_text(text);
                 }
             }
@@ -95,9 +95,7 @@ impl Listener for Reports {
 
 fn said(text: &str) -> Result<Completion, ProviderError> {
     Ok(Completion {
-        content: vec![Block::Text {
-            text: text.to_string(),
-        }],
+        content: vec![Block::text(text)],
         stop: Stop::End,
         usage: Usage {
             input: 10,
@@ -127,9 +125,7 @@ fn model_of(provider: Arc<Script>, reports: Arc<Reports>) -> ProviderModel {
 async fn respond(model: &ProviderModel) -> (Result<Stop, String>, Vec<String>) {
     let messages = [Message {
         role: Role::User,
-        content: vec![Block::Text {
-            text: "hello".to_string(),
-        }],
+        content: vec![Block::text("hello")],
     }];
 
     let tools: [ToolDef; 0] = [];
@@ -240,9 +236,7 @@ async fn an_answer_is_told_before_it_is_reported_however_the_provider_tells_it()
 
         let messages = [Message {
             role: Role::User,
-            content: vec![Block::Text {
-                text: "hello".to_string(),
-            }],
+            content: vec![Block::text("hello")],
         }];
 
         let request = Request {

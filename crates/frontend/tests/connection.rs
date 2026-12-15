@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_core::{
-    Block, Conversation, Event, Inbox, Loop, Model, ModelError, Observer, OnText, Request,
+    Asker, Block, Conversation, Event, Inbox, Loop, Model, ModelError, Observer, OnText, Request,
     Response, Stop, ToolCall, ToolResult,
 };
 use rumbo_frontend::{
@@ -325,6 +325,7 @@ async fn a_run_tells_what_it_does_in_events_and_is_answered_when_it_ends() {
                 id: "1".to_string(),
                 text: "no such file".to_string(),
                 is_error: true,
+                ..ToolResult::default()
             };
 
             run.event(Event::Text("Let me look"));
@@ -1039,10 +1040,86 @@ impl Model for Canned {
         on_text(&text);
 
         Ok(Response {
-            content: vec![Block::Text { text }],
+            content: vec![Block::text(text)],
             stop: Stop::End,
         })
     }
+}
+
+#[tokio::test]
+async fn a_tool_tells_and_asks_the_person_who_follows_the_run() {
+    let script: Script = Arc::new(|run| {
+        Box::pin(async move {
+            let call = ToolCall {
+                id: "1".to_string(),
+                name: "guard".to_string(),
+                args: "{}".to_string(),
+            };
+
+            run.attach("4cf0261c");
+            run.event(Event::ToolProgress {
+                call: &call,
+                text: "half way",
+            });
+
+            let first = run.ask(&call, "Sure?", false).await;
+            let second = run.ask(&call, "Really?", true).await;
+
+            Finished {
+                session: None,
+                result: Err(format!("{first:?} {second:?}")),
+            }
+        })
+    });
+
+    let mut session = serve(script.clone()).await;
+
+    session.front.send(run(4, "go")).await;
+
+    assert_eq!(
+        session.front.read().await["params"],
+        json!({"type": "tool_progress", "run": 4, "session": "4cf0261c", "name": "guard", "text": "half way"})
+    );
+
+    let asked = session.front.read().await;
+
+    assert_eq!(asked["method"], "ask");
+    assert_eq!(
+        asked["params"],
+        json!({"run": 4, "session": "4cf0261c", "name": "guard", "text": "Sure?"})
+    );
+
+    session
+        .front
+        .send(json!({"id": asked["id"], "result": {"text": "yes"}}))
+        .await;
+
+    let asked = session.front.read().await;
+
+    assert_eq!(asked["params"]["secret"], true);
+
+    session
+        .front
+        .send(json!({"id": asked["id"], "error": {"code": 1, "message": "no"}}))
+        .await;
+
+    assert_eq!(
+        session.front.read().await["result"]["error"],
+        r#"Ok("yes") Err("no")"#
+    );
+
+    // A cancel of the run takes its question back.
+    let mut session = serve(script).await;
+
+    session.front.send(run(4, "go")).await;
+    session.front.read().await;
+    session.front.read().await;
+    session
+        .front
+        .send(json!({"method": "cancel", "params": {"run": 4}}))
+        .await;
+
+    assert_eq!(session.front.read().await["result"]["status"], "cancelled");
 }
 
 #[tokio::test]
@@ -1067,6 +1144,7 @@ async fn the_loop_of_the_core_works_for_a_front_end() {
                 dir: std::env::temp_dir(),
                 observer: run.clone(),
                 inbox: Some(run.clone()),
+                asker: None,
                 max_turns: None,
             };
 

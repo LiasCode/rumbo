@@ -31,6 +31,9 @@ impl Message {
 pub enum Block {
     Text {
         text: String,
+        /// Pictures a person gave with what they said.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     /// A call the model makes, in a message of its own.
     ToolCall(ToolCall),
@@ -38,9 +41,26 @@ pub enum Block {
     ToolResult(ToolResult),
     /// What whoever answered needs back as it was on later requests, such as
     /// signed reasoning. The loop carries it without reading it.
-    Opaque {
-        data: serde_json::Value,
-    },
+    Opaque { data: serde_json::Value },
+}
+
+impl Block {
+    /// A block of text alone.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+}
+
+/// A picture the model is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// What the data is, such as `image/png`.
+    pub media_type: String,
+    /// The picture, in base64.
+    pub data: String,
 }
 
 /// A call to a tool, as the model made it.
@@ -54,11 +74,15 @@ pub struct ToolCall {
 }
 
 /// What a call to a tool returned.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     /// The id of the call it answers.
     pub id: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// What the result shows the model, such as a screenshot. The text says
+    /// what each one is, for a model that cannot see it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }

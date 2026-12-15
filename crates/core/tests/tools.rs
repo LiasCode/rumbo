@@ -1,8 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{CancellationToken, Tool, ToolError};
+use rumbo_core::{CancellationToken, Person, Tool, ToolError, Work};
 use serde_json::json;
 
 async fn call(
@@ -10,8 +11,36 @@ async fn call(
     dir: &Path,
     args: serde_json::Value,
 ) -> Result<String, ToolError> {
-    tool.run(dir, &args.to_string(), &CancellationToken::new())
+    call_until(tool, dir, args, &CancellationToken::new()).await
+}
+
+async fn call_until(
+    tool: &Arc<dyn Tool>,
+    dir: &Path,
+    args: serde_json::Value,
+    cancel: &CancellationToken,
+) -> Result<String, ToolError> {
+    let work = Work {
+        dir,
+        cancel,
+        person: &Nobody,
+    };
+
+    tool.run(&work, &args.to_string())
         .await
+        .map(|output| output.text)
+}
+
+/// A tool of rumbo's own neither tells nor asks a person anything.
+struct Nobody;
+
+#[async_trait]
+impl Person for Nobody {
+    fn tell(&self, _text: &str) {}
+
+    async fn ask(&self, _question: &str, _secret: bool) -> Result<String, String> {
+        Err("there is nobody to ask".to_string())
+    }
 }
 
 /// The error a call was expected to fail with, in the words the model reads.
@@ -380,13 +409,13 @@ mod bash {
             later.cancel();
         });
 
-        let cancelled = bash
-            .run(
-                dir.path(),
-                &json!({"command": "echo working; sleep 30"}).to_string(),
-                &cancel,
-            )
-            .await;
+        let cancelled = call_until(
+            bash,
+            dir.path(),
+            json!({"command": "echo working; sleep 30"}),
+            &cancel,
+        )
+        .await;
 
         assert_eq!(failure(cancelled), "working\n[cancelled]");
         assert!(started.elapsed() < Duration::from_secs(10));

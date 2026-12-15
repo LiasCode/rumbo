@@ -2,9 +2,9 @@
 //! sent is rebuilt from the entries and from nothing else, so a session
 //! reproduces what the model saw at every turn.
 
-use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, ToolResult};
+use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, Said, ToolResult};
 
-use crate::entry::{Context, Entry, NoteKind, Record, Said, Section, System};
+use crate::entry::{Context, Entry, NoteKind, Record, Section, System};
 
 /// What the harness tells the model where a run that did not finish is
 /// continued.
@@ -89,7 +89,10 @@ impl Builder {
                     self.text(render(&self.sections));
                 }
 
-                self.text(compaction.text.clone());
+                self.user(Block::Text {
+                    text: compaction.text.clone(),
+                    images: compaction.images.clone(),
+                });
             }
 
             Record::Context(context) => {
@@ -111,12 +114,12 @@ impl Builder {
                 self.objective = Some(said.clone());
                 self.unfinished = true;
                 self.close_pending();
-                self.text(said.said());
+                self.user(said.clone().into());
             }
 
             Record::Steer(said) | Record::Harness(said) => {
                 self.close_pending();
-                self.text(said.said());
+                self.user(said.clone().into());
             }
 
             Record::Assistant(assistant) => {
@@ -140,13 +143,14 @@ impl Builder {
                     id: outcome.id.clone(),
                     text: outcome.text.clone(),
                     is_error: outcome.is_error,
+                    images: outcome.images.clone(),
                 }));
             }
         }
     }
 
     fn text(&mut self, text: String) {
-        self.user(Block::Text { text });
+        self.user(Block::text(text));
     }
 
     /// Adds a block to the user's turn, starting one when the last message
@@ -187,6 +191,7 @@ impl Builder {
                 id,
                 text: INTERRUPTED.to_string(),
                 is_error: true,
+                images: Vec::new(),
             }));
         }
     }

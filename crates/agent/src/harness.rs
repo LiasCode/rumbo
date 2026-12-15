@@ -477,6 +477,7 @@ impl Host for Harness {
                 dir,
                 observer: followers.clone(),
                 inbox: Some(run.clone()),
+                asker: Some(run.clone()),
                 max_turns: limits.max_turns,
             };
 

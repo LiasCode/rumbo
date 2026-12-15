@@ -100,6 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dir: std::env::current_dir()?,
         observer: Arc::new(Print),
         inbox: None,
+        asker: None,
         max_turns: None,
     };
 

@@ -31,7 +31,7 @@ functions, and the host passes a call and its answer on without reading
 them.
 
 **Dialog.** How a function of a provider talks with the person while it
-works: what it says, and what it asks.
+works: what it says, and what it asks. A tool can do the same.
 
 **Pool.** The processes of one provider, started as the requests that run
 at once need them.

@@ -79,9 +79,7 @@ fn quiet() -> Diagnostics {
 async fn ask(provider: &dyn Provider) -> Result<String, ProviderError> {
     let messages = [Message {
         role: Role::User,
-        content: vec![Block::Text {
-            text: "hello".to_string(),
-        }],
+        content: vec![Block::text("hello")],
     }];
 
     let params = CompleteParams {
@@ -110,7 +108,7 @@ async fn ask(provider: &dyn Provider) -> Result<String, ProviderError> {
     assert_eq!(completion.context_window, Some(1000));
 
     match &completion.content[..] {
-        [Block::Text { text }] => Ok(text.clone()),
+        [Block::Text { text, .. }] => Ok(text.clone()),
         other => panic!("the answer is not one text: {other:?}"),
     }
 }

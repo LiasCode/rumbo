@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{Conversation, Loop, SYSTEM_PROMPT, Tool, said};
+use rumbo_core::{Conversation, Loop, SYSTEM_PROMPT, Said, Tool};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, Handle, Host, HostResult, Invocation, Owner, Run,
     RunParams, SOURCE_PROVIDER, State, Work,
@@ -73,6 +73,7 @@ impl Host for Example {
             dir: self.dir.clone(),
             observer: run.clone(),
             inbox: Some(run.clone()),
+            asker: Some(run.clone()),
             max_turns: None,
         };
 
@@ -82,7 +83,11 @@ impl Host for Example {
             let mut conversation = conversation.lock().await;
 
             // The model is told the paths of the files, not what they hold.
-            conversation.say(said(&params.objective, &params.files));
+            conversation.say(Said {
+                text: params.objective,
+                files: params.files,
+                ..Said::default()
+            });
 
             let ended = agent_loop.run(&mut conversation, run.cancel()).await;
 

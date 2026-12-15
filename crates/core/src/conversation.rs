@@ -1,4 +1,6 @@
-use crate::message::{Block, Message, Role, ToolResult};
+use serde::{Deserialize, Serialize};
+
+use crate::message::{Block, Image, Message, Role, ToolResult};
 
 /// The result given to a tool call that never got one, for example because
 /// the run was cancelled. Model APIs reject a conversation where a call has
@@ -28,9 +30,9 @@ impl Conversation {
 
     /// Adds what the model is told in the user's turn: what the user asks or
     /// says, or a message from the harness.
-    pub fn say(&mut self, text: impl Into<String>) {
+    pub fn say(&mut self, said: impl Into<Said>) {
         self.interrupt();
-        self.user(Block::Text { text: text.into() });
+        self.user(said.into().into());
     }
 
     /// Adds a message of the model's.
@@ -55,6 +57,7 @@ impl Conversation {
                 id,
                 text: INTERRUPTED.to_string(),
                 is_error: true,
+                images: Vec::new(),
             });
         }
     }
@@ -110,25 +113,57 @@ impl Conversation {
     }
 }
 
-/// What the model reads of what a person said: the text, and a line that
-/// names each file given with it, which the model reads with its tools when
-/// it needs to.
-pub fn said(text: &str, files: &[String]) -> String {
-    let mut said = text.to_string();
+/// Words for the model, and what a person gave with them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    #[serde(default)]
+    pub text: String,
+    /// The paths of the files a person gave.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// The pictures a person gave, in a conversation of when they could.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+}
 
-    for (index, file) in files.iter().enumerate() {
-        if index == 0 && !said.is_empty() {
-            said.push('\n');
+impl Said {
+    /// What the model reads of it: the text, and a line that names each
+    /// file, which the model reads with its tools when it needs to.
+    pub fn words(&self) -> String {
+        let mut words = self.text.clone();
+
+        for (index, file) in self.files.iter().enumerate() {
+            if index == 0 && !words.is_empty() {
+                words.push('\n');
+            }
+
+            if !words.is_empty() {
+                words.push('\n');
+            }
+
+            words.push_str(&format!("[file given: {file}]"));
         }
 
-        if !said.is_empty() {
-            said.push('\n');
-        }
-
-        said.push_str(&format!("[file given: {file}]"));
+        words
     }
+}
 
-    said
+impl<T: Into<String>> From<T> for Said {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Said> for Block {
+    fn from(said: Said) -> Self {
+        Self::Text {
+            text: said.words(),
+            images: said.images,
+        }
+    }
 }
 
 impl From<Vec<Message>> for Conversation {

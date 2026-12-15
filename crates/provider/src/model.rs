@@ -105,7 +105,7 @@ impl Model for ProviderModel {
                     // comes before the report of the answer either way.
                     if !streamed {
                         for block in &completion.content {
-                            if let Block::Text { text } = block {
+                            if let Block::Text { text, .. } = block {
                                 on_text(text);
                             }
                         }

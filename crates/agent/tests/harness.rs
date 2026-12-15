@@ -51,7 +51,7 @@ impl Provider for Canned {
         }
 
         let last = match params.messages.last().and_then(|last| last.content.last()) {
-            Some(Block::Text { text }) => text.as_str(),
+            Some(Block::Text { text, .. }) => text.as_str(),
             _ => "",
         };
 
@@ -65,7 +65,7 @@ impl Provider for Canned {
         on_text(&text);
 
         Ok(Completion {
-            content: vec![Block::Text { text }],
+            content: vec![Block::text(text)],
             stop: Stop::End,
             usage: Usage {
                 input: 10,
@@ -810,7 +810,11 @@ async fn what_a_person_says_to_a_run_is_kept_before_it_is_answered() {
 
     let (history, _) = front.ask(4, "history", json!({})).await;
 
-    assert_eq!(history["result"]["events"][3]["type"], "steer");
+    let steer = &history["result"]["events"][3];
+
+    assert_eq!(steer["type"], "steer");
+    assert_eq!(steer["text"], "in English");
+    assert_eq!(steer["files"], json!(["a.png"]));
 
     // The host quits when it is asked to, and the connection is over.
     let (quit, _) = front

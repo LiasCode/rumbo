@@ -1,4 +1,4 @@
-use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, ToolCall, ToolResult, said};
+use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, Said, ToolCall, ToolResult};
 
 fn call(id: &str) -> Block {
     Block::ToolCall(ToolCall {
@@ -13,13 +13,12 @@ fn result(id: &str, text: &str, is_error: bool) -> ToolResult {
         id: id.to_string(),
         text: text.to_string(),
         is_error,
+        ..ToolResult::default()
     }
 }
 
 fn text(text: &str) -> Block {
-    Block::Text {
-        text: text.to_string(),
-    }
+    Block::text(text)
 }
 
 #[test]
@@ -94,7 +93,16 @@ fn messages_kept_elsewhere_make_the_same_conversation() {
 
 #[test]
 fn the_files_a_person_gives_are_named_after_what_they_said() {
-    let files = ["a.png".to_string(), "/tmp/b.pdf".to_string()];
+    let said = |text: &str, files: &[&str]| {
+        Said {
+            text: text.to_string(),
+            files: files.iter().map(ToString::to_string).collect(),
+            ..Said::default()
+        }
+        .words()
+    };
+
+    let files = ["a.png", "/tmp/b.pdf"];
 
     assert_eq!(said("look", &[]), "look");
 

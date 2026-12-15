@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use serde::de::IgnoredAny;
 use tokio_util::sync::CancellationToken;
 
-use crate::conversation::Conversation;
+use crate::conversation::{Conversation, Said};
 use crate::message::{Block, Message, ToolCall, ToolResult};
 use crate::model::{Model, ModelError, Request, Response, Stop};
-use crate::tool::{Tool, ToolDef};
+use crate::tool::{Person, Tool, ToolDef, Work};
 
 /// How many answers in a row may be cut by the limit on their length before
 /// the run gives up instead of looping.
@@ -22,9 +23,9 @@ const CUT_TEXT: &str =
 
 const CUT_CALL: &str = "not executed: the response was cut off by the output limit before this call was complete. Send it again; if it is large, split the work into smaller calls.";
 
-/// What happens during a run. Besides `Text` and `Notice`, each event is
-/// something added to the conversation, so whoever listens can keep all of
-/// it as it happens.
+/// What happens during a run. Besides `Text`, `ToolProgress`, and `Notice`,
+/// each event is something added to the conversation, so whoever listens can
+/// keep all of it as it happens.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
     /// A piece of the model's answer, as it is written.
@@ -33,6 +34,8 @@ pub enum Event<'a> {
     Answered { message: &'a Message, stop: Stop },
     /// A call is about to run.
     ToolStarted(&'a ToolCall),
+    /// A call in progress says what it is doing.
+    ToolProgress { call: &'a ToolCall, text: &'a str },
     /// A call got its result. One that was not run, because the answer that
     /// made it was cut, finishes without having started.
     ToolFinished {
@@ -41,7 +44,7 @@ pub enum Event<'a> {
         took: Duration,
     },
     /// The model was told what the user said to the run.
-    Steered(&'a str),
+    Steered(&'a Said),
     /// The model was told something by the harness.
     Told(&'a str),
     /// What the user should know that the model did not say: something the
@@ -59,7 +62,16 @@ pub trait Observer: Send + Sync {
 /// every request, so what was said reaches the model at its next turn.
 pub trait Inbox: Send + Sync {
     /// Returns what was said since the last call, in order.
-    fn take(&self) -> Vec<String>;
+    fn take(&self) -> Vec<Said>;
+}
+
+/// Asks the person who follows a run what a call in progress needs to know.
+#[async_trait]
+pub trait Asker: Send + Sync {
+    /// Waits for what they type, or for why there is no answer. With
+    /// `secret` the answer is not shown while it is typed. Dropping the
+    /// future takes the question back.
+    async fn ask(&self, call: &ToolCall, question: &str, secret: bool) -> Result<String, String>;
 }
 
 /// Why a run ended without the model finishing.
@@ -92,6 +104,8 @@ pub struct Loop {
     pub observer: Arc<dyn Observer>,
     /// How the user speaks to a run in progress, when they can.
     pub inbox: Option<Arc<dyn Inbox>>,
+    /// How a call asks the person something, when there is one to ask.
+    pub asker: Option<Arc<dyn Asker>>,
     /// Ends a run that keeps going. `None` means no limit.
     pub max_turns: Option<usize>,
 }
@@ -180,9 +194,9 @@ impl Loop {
 
         let said = inbox.take();
 
-        for text in &said {
-            conversation.say(text.as_str());
-            self.observer.event(Event::Steered(text));
+        for said in &said {
+            conversation.say(said.clone());
+            self.observer.event(Event::Steered(said));
         }
 
         !said.is_empty()
@@ -218,7 +232,7 @@ impl Loop {
         // is told when the message arrives, so it is seen either way.
         if !streamed {
             for block in &response.content {
-                if let Block::Text { text } = block {
+                if let Block::Text { text, .. } = block {
                     self.observer.event(Event::Text(text));
                 }
             }
@@ -256,6 +270,7 @@ impl Loop {
                 id: call.id.clone(),
                 text: CUT_CALL.to_string(),
                 is_error: true,
+                images: Vec::new(),
             };
 
             conversation.result(result.clone());
@@ -308,6 +323,7 @@ impl Loop {
             id: call.id.clone(),
             text,
             is_error: true,
+            images: Vec::new(),
         };
 
         let Some(tool) = self.tools.iter().find(|tool| tool.def().name == call.name) else {
@@ -320,13 +336,48 @@ impl Loop {
             return failed("invalid arguments: not valid JSON".to_string());
         }
 
-        match tool.run(&self.dir, &call.args, cancel).await {
-            Ok(text) => ToolResult {
+        let work = Work {
+            dir: &self.dir,
+            cancel,
+            person: &Follower {
+                observer: &*self.observer,
+                asker: self.asker.as_deref(),
+                call,
+            },
+        };
+
+        match tool.run(&work, &call.args).await {
+            Ok(output) => ToolResult {
                 id: call.id.clone(),
-                text,
+                text: output.text,
                 is_error: false,
+                images: output.images,
             },
             Err(error) => failed(error.to_string()),
+        }
+    }
+}
+
+/// Who follows the run, as one of its calls reaches them.
+struct Follower<'a> {
+    observer: &'a dyn Observer,
+    asker: Option<&'a dyn Asker>,
+    call: &'a ToolCall,
+}
+
+#[async_trait]
+impl Person for Follower<'_> {
+    fn tell(&self, text: &str) {
+        self.observer.event(Event::ToolProgress {
+            call: self.call,
+            text,
+        });
+    }
+
+    async fn ask(&self, question: &str, secret: bool) -> Result<String, String> {
+        match self.asker {
+            Some(asker) => asker.ask(self.call, question, secret).await,
+            None => Err("there is nobody to ask".to_string()),
         }
     }
 }

@@ -134,6 +134,7 @@ impl Dialog for Talk {
                 invoke: Some(self.invoke),
                 text: question,
                 secret,
+                ..wire::Ask::default()
             })
             .await
     }

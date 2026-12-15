@@ -1,15 +1,13 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
 use super::os::SHELL;
 use super::state::State;
 use super::{decode, named, resolve, schema};
-use crate::tool::{Tool, ToolDef, ToolError};
+use crate::tool::{Output, Tool, ToolDef, ToolError, Work};
 
 /// The window a call returns when it gives no limit.
 const READ_LINES: usize = 500;
@@ -58,14 +56,9 @@ impl Tool for Read {
         }
     }
 
-    async fn run(
-        &self,
-        dir: &Path,
-        args: &str,
-        _cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
+    async fn run(&self, work: &Work<'_>, args: &str) -> Result<Output, ToolError> {
         let input: Input = decode(args)?;
-        let path = resolve(dir, &input.path)?;
+        let path = resolve(work.dir, &input.path)?;
 
         let raw = tokio::fs::read(&path)
             .await
@@ -130,6 +123,6 @@ impl Tool for Read {
             ));
         }
 
-        Ok(text)
+        Ok(text.into())
     }
 }

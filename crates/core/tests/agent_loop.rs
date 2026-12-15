@@ -1,14 +1,13 @@
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
 use rumbo_core::{
-    Block, CancellationToken, Conversation, Event, INTERRUPTED, Inbox, Loop, Message, Model,
-    ModelError, Observer, OnText, Request, Response, Role, RunError, Stop, Tool, ToolCall, ToolDef,
-    ToolError, ToolResult,
+    Asker, Block, CancellationToken, Conversation, Event, INTERRUPTED, Image, Inbox, Loop, Message,
+    Model, ModelError, Observer, OnText, Output, Request, Response, Role, RunError, Said, Stop,
+    Tool, ToolCall, ToolDef, ToolError, ToolResult, Work,
 };
 use serde_json::json;
 
@@ -22,7 +21,7 @@ struct Script {
     streams: bool,
     /// What the user says while it writes the answer with that number.
     steers: Mutex<Vec<(usize, &'static str)>>,
-    inbox: Arc<Said>,
+    inbox: Arc<Heard>,
 }
 
 impl Script {
@@ -65,7 +64,7 @@ impl Model for Script {
 
         if self.streams {
             for block in &response.content {
-                if let Block::Text { text } = block {
+                if let Block::Text { text, .. } = block {
                     on_text(text);
                 }
             }
@@ -77,16 +76,16 @@ impl Model for Script {
 
 /// What the user says to a run.
 #[derive(Default)]
-struct Said(Mutex<Vec<String>>);
+struct Heard(Mutex<Vec<Said>>);
 
-impl Said {
+impl Heard {
     fn say(&self, text: &str) {
-        self.0.lock().unwrap().push(text.to_string());
+        self.0.lock().unwrap().push(text.into());
     }
 }
 
-impl Inbox for Said {
-    fn take(&self) -> Vec<String> {
+impl Inbox for Heard {
+    fn take(&self) -> Vec<Said> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
 }
@@ -110,7 +109,8 @@ impl Observer for Seen {
             Event::ToolFinished { call, result, .. } => {
                 format!("finished: {} {}", call.name, !result.is_error)
             }
-            Event::Steered(text) => format!("steered: {text}"),
+            Event::ToolProgress { call, text } => format!("progress: {} {text}", call.name),
+            Event::Steered(said) => format!("steered: {}", said.text),
             Event::Told(_) => "told".to_string(),
             Event::Notice(_) => "notice".to_string(),
         };
@@ -132,22 +132,62 @@ impl Tool for Wait {
         }
     }
 
-    async fn run(
-        &self,
-        _dir: &Path,
-        _args: &str,
-        cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
-        cancel.cancelled().await;
+    async fn run(&self, work: &Work<'_>, _args: &str) -> Result<Output, ToolError> {
+        work.cancel.cancelled().await;
 
         Err(ToolError::new("cancelled"))
     }
 }
 
-fn text(text: &str) -> Block {
-    Block::Text {
-        text: text.to_string(),
+/// A tool that says what it does, asks before it does it, and shows a
+/// picture.
+struct Photo;
+
+#[async_trait]
+impl Tool for Photo {
+    fn def(&self) -> ToolDef {
+        ToolDef {
+            name: "photo".to_string(),
+            description: "Take a photo.".to_string(),
+            schema: json!({"type": "object"}),
+        }
     }
+
+    async fn run(&self, work: &Work<'_>, _args: &str) -> Result<Output, ToolError> {
+        work.person.tell("focusing");
+
+        let what = work
+            .person
+            .ask("Of what?", false)
+            .await
+            .map_err(ToolError::new)?;
+
+        Ok(Output {
+            text: format!("[a photo of {what}]"),
+            images: vec![picture()],
+        })
+    }
+}
+
+fn picture() -> Image {
+    Image {
+        media_type: "image/png".to_string(),
+        data: "AA==".to_string(),
+    }
+}
+
+/// A person who answers every question with the same words.
+struct Answers(&'static str);
+
+#[async_trait]
+impl Asker for Answers {
+    async fn ask(&self, call: &ToolCall, question: &str, _secret: bool) -> Result<String, String> {
+        Ok(format!("{} ({} asked {question})", self.0, call.name))
+    }
+}
+
+fn text(text: &str) -> Block {
+    Block::text(text)
 }
 
 fn call(id: &str, name: &str, args: serde_json::Value) -> Block {
@@ -163,6 +203,7 @@ fn result(id: &str, text: &str, is_error: bool) -> Block {
         id: id.to_string(),
         text: text.to_string(),
         is_error,
+        ..ToolResult::default()
     })
 }
 
@@ -211,6 +252,7 @@ fn run_of(model: Script, objective: &str) -> Run {
     let mut tools = Tools::new().all();
 
     tools.push(Arc::new(Wait));
+    tools.push(Arc::new(Photo));
 
     let agent_loop = Loop {
         model: model.clone(),
@@ -219,6 +261,7 @@ fn run_of(model: Script, objective: &str) -> Run {
         dir: dir.path().to_path_buf(),
         observer: seen.clone(),
         inbox: Some(model.inbox.clone()),
+        asker: None,
         max_turns: None,
     };
 
@@ -233,6 +276,52 @@ fn run_of(model: Script, objective: &str) -> Run {
         conversation,
         _dir: dir,
     }
+}
+
+#[tokio::test]
+async fn a_call_reaches_the_person_and_shows_the_model_pictures() {
+    let script = || {
+        Script::new(vec![
+            ended(vec![call("1", "photo", json!({}))]),
+            ended(vec![text("Done.")]),
+        ])
+    };
+
+    let mut run = run_of(script(), "look");
+
+    run.agent_loop.asker = Some(Arc::new(Answers("a cat")));
+    run.agent_loop
+        .run(&mut run.conversation, &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        run.model.requests()[1].last().unwrap().content,
+        [Block::ToolResult(ToolResult {
+            id: "1".to_string(),
+            text: "[a photo of a cat (photo asked Of what?)]".to_string(),
+            images: vec![picture()],
+            ..ToolResult::default()
+        })]
+    );
+    assert!(
+        run.seen
+            .lines()
+            .contains(&"progress: photo focusing".to_string())
+    );
+
+    // Without a person to ask, the call is told so.
+    let mut run = run_of(script(), "look");
+
+    run.agent_loop
+        .run(&mut run.conversation, &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        run.model.requests()[1].last().unwrap().content,
+        [result("1", "there is nobody to ask", true)]
+    );
 }
 
 #[tokio::test]
@@ -367,7 +456,7 @@ async fn a_response_that_was_cut_continues() {
 
     let messages = run.conversation.messages();
 
-    let Block::Text { text: told } = &messages[2].content[0] else {
+    let Block::Text { text: told, .. } = &messages[2].content[0] else {
         panic!("the model was not told its answer was cut");
     };
 

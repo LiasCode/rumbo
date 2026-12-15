@@ -14,7 +14,7 @@ use super::clip::clip;
 use super::os::{self, SHELL};
 use super::state::State;
 use super::{decode, schema};
-use crate::tool::{Tool, ToolDef, ToolError};
+use crate::tool::{Output, Tool, ToolDef, ToolError, Work};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -69,12 +69,7 @@ impl Tool for Bash {
         }
     }
 
-    async fn run(
-        &self,
-        dir: &Path,
-        args: &str,
-        cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
+    async fn run(&self, work: &Work<'_>, args: &str) -> Result<Output, ToolError> {
         let input: Input = decode(args)?;
 
         if input.command.trim().is_empty() {
@@ -82,7 +77,7 @@ impl Tool for Bash {
         }
 
         if input.background.unwrap_or(false) {
-            return self.start(dir, &input.command).await;
+            return Ok(self.start(work.dir, &input.command).await?.into());
         }
 
         let timeout = match input.timeout {
@@ -92,7 +87,7 @@ impl Tool for Bash {
             _ => DEFAULT_TIMEOUT,
         };
 
-        let (output, ended) = shell(dir, &input.command, timeout, cancel)
+        let (output, ended) = shell(work.dir, &input.command, timeout, work.cancel)
             .await
             .map_err(could_not_start)?;
 
@@ -100,8 +95,8 @@ impl Tool for Bash {
 
         match ended {
             Err(reason) => Err(ToolError::new(format!("{output}\n[{reason}]"))),
-            Ok(()) if output.is_empty() => Ok("[no output]".to_string()),
-            Ok(()) => Ok(output),
+            Ok(()) if output.is_empty() => Ok("[no output]".into()),
+            Ok(()) => Ok(output.into()),
         }
     }
 }
@@ -191,7 +186,7 @@ async fn shell(
     drop(command);
 
     let mut group = Group(child.id());
-    let output = Output::collect(reader);
+    let output = Written::collect(reader);
 
     let result = tokio::select! {
         status = child.wait() => {
@@ -262,12 +257,12 @@ impl Drop for Group {
 
 /// What a command writes, collected by a thread of its own: reading a pipe
 /// blocks, and it does so the same way on every system.
-struct Output {
+struct Written {
     bytes: Arc<Mutex<Vec<u8>>>,
     ended: oneshot::Receiver<()>,
 }
 
-impl Output {
+impl Written {
     fn collect(mut reader: PipeReader) -> Self {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let (end, ended) = oneshot::channel();

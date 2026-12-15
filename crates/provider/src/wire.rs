@@ -1,7 +1,7 @@
 //! What travels between the host and a provider: JSON-RPC 2.0 objects, one
 //! to a line, as `docs/protocol.md` specifies them.
 
-use rumbo_core::{Block, Message, Role, Stop, ToolCall, ToolDef, ToolResult};
+use rumbo_core::{Block, Image, Message, Role, Stop, ToolCall, ToolDef, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -240,6 +240,8 @@ pub struct WireBlock {
     is_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     data: Option<Box<RawValue>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Image>,
 }
 
 const TEXT: &str = "text";
@@ -259,9 +261,10 @@ impl From<&Message> for WireMessage {
 impl From<&Block> for WireBlock {
     fn from(block: &Block) -> Self {
         match block {
-            Block::Text { text } => Self {
+            Block::Text { text, images } => Self {
                 kind: TEXT.to_string(),
                 text: Some(text.clone()),
+                images: images.clone(),
                 ..Self::default()
             },
 
@@ -278,6 +281,7 @@ impl From<&Block> for WireBlock {
                 id: Some(result.id.clone()),
                 text: Some(result.text.clone()),
                 is_error: result.is_error,
+                images: result.images.clone(),
                 ..Self::default()
             },
 
@@ -306,6 +310,7 @@ impl WireBlock {
         match self.kind.as_str() {
             TEXT => Some(Block::Text {
                 text: self.text.unwrap_or_default(),
+                images: self.images,
             }),
 
             // The arguments stay as the model wrote them: the loop checks
@@ -323,6 +328,7 @@ impl WireBlock {
                 id: self.id.unwrap_or_default(),
                 text: self.text.unwrap_or_default(),
                 is_error: self.is_error,
+                images: self.images,
             })),
 
             OPAQUE => Some(Block::Opaque {
@@ -366,9 +372,7 @@ mod tests {
         let message = Message {
             role: Role::Assistant,
             content: vec![
-                Block::Text {
-                    text: "Reading.".to_string(),
-                },
+                Block::text("Reading."),
                 call("{\"path\": \"a.txt\"}"),
                 Block::Opaque {
                     data: json!({"signature": "abc"}),
@@ -393,6 +397,7 @@ mod tests {
                 id: "1".to_string(),
                 text: "no such file".to_string(),
                 is_error: true,
+                ..ToolResult::default()
             })],
         };
 
@@ -402,6 +407,45 @@ mod tests {
                 {"type": "tool_result", "id": "1", "text": "no such file", "is_error": true},
             ]})
         );
+    }
+
+    #[test]
+    fn pictures_travel_with_what_they_were_given_with() {
+        let images = vec![Image {
+            media_type: "image/png".to_string(),
+            data: "AA==".to_string(),
+        }];
+
+        let message = Message {
+            role: Role::User,
+            content: vec![
+                Block::ToolResult(ToolResult {
+                    id: "1".to_string(),
+                    text: "[a screenshot]".to_string(),
+                    images: images.clone(),
+                    ..ToolResult::default()
+                }),
+                Block::Text {
+                    text: "and this".to_string(),
+                    images,
+                },
+            ],
+        };
+
+        let sent = serde_json::to_value(WireMessage::from(&message)).unwrap();
+        let picture = json!([{"media_type": "image/png", "data": "AA=="}]);
+
+        assert_eq!(
+            sent["content"],
+            json!([
+                {"type": "tool_result", "id": "1", "text": "[a screenshot]", "images": picture},
+                {"type": "text", "text": "and this", "images": picture},
+            ])
+        );
+
+        let received: WireMessage = serde_json::from_value(sent).unwrap();
+
+        assert_eq!(received.into_message(), message);
     }
 
     // What a provider is sent back of a call is what it sent, to the byte,
@@ -436,7 +480,7 @@ mod tests {
     fn what_the_core_does_not_have_is_left_out() {
         let received: Completed = serde_json::from_value(json!({
             "message": {"role": "assistant", "content": [
-                {"type": "text", "text": "Look.", "images": [{"media_type": "image/png", "data": "AA=="}]},
+                {"type": "text", "text": "Look."},
                 {"type": "hologram", "depth": 3},
             ]},
             "stop": "tool_calls",
@@ -451,12 +495,7 @@ mod tests {
             .filter_map(WireBlock::into_block)
             .collect();
 
-        assert_eq!(
-            content,
-            [Block::Text {
-                text: "Look.".to_string()
-            }]
-        );
+        assert_eq!(content, [Block::text("Look.")]);
         assert_eq!(stop(&received.stop), Stop::End);
         assert_eq!(stop("max_tokens"), Stop::Cut);
         assert_eq!(stop("refusal"), Stop::Refusal);

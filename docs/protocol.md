@@ -10,8 +10,7 @@ reaches its model, and a provider written once works with any host.
 The host's side of it is the `rumbo-provider` crate
 ([crates/provider](../crates/provider)), which does not do yet all that
 this document says of the host. It does not summarize a
-conversation, so a request that did not fit ends the run. And it has no
-images to send.
+conversation, so a request that did not fit ends the run.
 
 ## Transport
 

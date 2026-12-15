@@ -3,10 +3,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use rumbo_core::ToolCall;
+use rumbo_core::{Said, ToolCall};
 use rumbo_provider::Usage;
 
-use crate::entry::{Entry, NoteKind, Record, Said};
+use crate::entry::{Entry, NoteKind, Record};
 use crate::session::Ending;
 use crate::transcript::RESUMED;
 
@@ -105,7 +105,7 @@ impl History {
 
                 for block in message.content {
                     match block {
-                        rumbo_core::Block::Text { text } => self.told.push(Told::Text(text)),
+                        rumbo_core::Block::Text { text, .. } => self.told.push(Told::Text(text)),
                         rumbo_core::Block::ToolCall(call) => self.calls.push(call),
                         _ => {}
                     }

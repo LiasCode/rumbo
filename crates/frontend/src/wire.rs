@@ -152,11 +152,19 @@ pub(crate) struct Invoke {
     pub extension: String,
 }
 
-/// A question for the person, from the function of an `invoke`.
+/// A question for the person, from the function of an `invoke`, or from a
+/// tool the model called in a run.
 #[derive(Default, Serialize)]
 pub(crate) struct Ask<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invoke: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<&'a str>,
+    /// The name of the tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'a str>,
     pub text: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
@@ -445,6 +453,7 @@ pub(crate) const EVENT_STEER: &str = "steer";
 pub(crate) const EVENT_ENDED: &str = "ended";
 pub(crate) const EVENT_TEXT: &str = "text";
 pub(crate) const EVENT_TOOL_STARTED: &str = "tool_started";
+pub(crate) const EVENT_TOOL_PROGRESS: &str = "tool_progress";
 pub(crate) const EVENT_TOOL_FINISHED: &str = "tool_finished";
 pub(crate) const EVENT_TURN: &str = "turn";
 pub(crate) const EVENT_LOG: &str = "log";

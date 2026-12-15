@@ -20,12 +20,10 @@ do yet all that this document says of the host. Of the front ends of its own
 rumbo has `plain`, which a start uses when no other is chosen, and not
 `tui`; `plain` is part of the program, so there is no `rumbo attach`. The
 host does not say what its processes use, so `processes` is not found.
-It starts no extensions, so an `invoke` of one is an error. It has no ambient context, no tool of its says
-what it is doing, and it does not summarize a conversation, so it sends no
-`context` and no `tool_progress` events, though a history tells the context
-and the summaries a session already holds. The files given with a `steer`
-reach the model, and a history tells them in the text of the steer, not in
-its `files`. And of the [functions of the host](#functions-of-the-host) it
+It starts no extensions, so an `invoke` of one is an error. It has no
+ambient context, and it does not summarize a conversation, so it sends no
+`context` events, though a history tells the context and the summaries a
+session already holds. And of the [functions of the host](#functions-of-the-host) it
 has those of the system but `processes`, those of the session but `skills`
 and `compact`, and those of the providers, and none of the extensions.
 `system-set` refuses `compact_at` and `computer`, which it does nothing with

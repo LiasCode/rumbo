@@ -5,7 +5,7 @@ use rumbo_core::{CancellationToken, Event, Message, Observer, Stop};
 use rumbo_provider::{Listener, Report, Usage, WireMessage};
 use serde_json::Value;
 
-use crate::entry::{Assistant, NoteKind, Outcome, Record, Said};
+use crate::entry::{Assistant, NoteKind, Outcome, Record};
 use crate::session::Session;
 use crate::store::SessionError;
 
@@ -126,17 +126,20 @@ impl Observer for Recorder {
                     name: call.name.clone(),
                     text: result.text.clone(),
                     is_error: result.is_error,
+                    images: result.images.clone(),
                     duration_ms: took.as_millis() as u64,
                 }));
             }
 
-            // The files a person gave with it are named in the text by now.
-            Event::Steered(text) => self.record(Record::Steer(said(text))),
-            Event::Told(text) => self.record(Record::Harness(said(text))),
+            Event::Steered(said) => self.record(Record::Steer(said.clone())),
+            Event::Told(text) => self.record(Record::Harness(text.into())),
 
-            // Neither is added to the conversation: a piece of an answer is
+            // None is added to the conversation: a piece of an answer is
             // in the answer, and a call is recorded with its result.
-            Event::Text(_) | Event::ToolStarted(_) | Event::Notice(_) => {}
+            Event::Text(_)
+            | Event::ToolStarted(_)
+            | Event::ToolProgress { .. }
+            | Event::Notice(_) => {}
         }
     }
 }
@@ -162,12 +165,5 @@ impl Listener for Recorder {
                 self.keep(self.session.note(NoteKind::Retry, &text));
             }
         }
-    }
-}
-
-fn said(text: &str) -> Said {
-    Said {
-        text: text.to_string(),
-        files: Vec::new(),
     }
 }

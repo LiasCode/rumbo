@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_core::{
-    Block, CancellationToken, Conversation, Event, INTERRUPTED, Loop, Message, Model, ModelError,
-    Observer, OnText, Request, Response, Role, RunError, Stop, Tool, ToolCall, ToolDef, ToolError,
-    ToolResult,
+    Block, CancellationToken, Conversation, Event, INTERRUPTED, Image, Loop, Message, Model,
+    ModelError, Observer, OnText, Output, Request, Response, Role, RunError, Stop, Tool, ToolCall,
+    ToolDef, ToolError, ToolResult, Work,
 };
 use rumbo_provider::{Listener, ProviderError, Report, Usage};
 use rumbo_session::{
@@ -37,9 +37,7 @@ fn system() -> System {
 }
 
 fn text(text: &str) -> Block {
-    Block::Text {
-        text: text.to_string(),
-    }
+    Block::text(text)
 }
 
 fn call(id: &str, args: &str) -> Block {
@@ -72,17 +70,12 @@ impl Tool for Echo {
         }
     }
 
-    async fn run(
-        &self,
-        _dir: &Path,
-        args: &str,
-        cancel: &CancellationToken,
-    ) -> Result<String, ToolError> {
+    async fn run(&self, work: &Work<'_>, args: &str) -> Result<Output, ToolError> {
         if args.contains("wait") {
-            cancel.cancelled().await;
+            work.cancel.cancelled().await;
         }
 
-        Ok(args.to_string())
+        Ok(args.into())
     }
 }
 
@@ -166,6 +159,7 @@ async fn run(
             waiting: waiting.clone(),
         }),
         inbox: None,
+        asker: None,
         max_turns: None,
     };
 
@@ -231,6 +225,7 @@ fn a_session_is_a_directory_a_person_can_read() {
         .append(Record::User(Said {
             text: "go".to_string(),
             files: vec!["a.png".to_string()],
+            ..Said::default()
         }))
         .unwrap();
 
@@ -404,12 +399,7 @@ fn sessions_are_listed_by_directory_most_recently_used_first() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
 
-    let said = |text: &str| {
-        Record::User(Said {
-            text: text.to_string(),
-            files: Vec::new(),
-        })
-    };
+    let said = |text: &str| Record::User(text.into());
 
     let first = store.create(new("/work", "first")).unwrap();
     let second = store.create(new("/work", "second")).unwrap();
@@ -420,12 +410,7 @@ fn sessions_are_listed_by_directory_most_recently_used_first() {
     other.append(said("elsewhere")).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     first.append(said("fix it")).unwrap();
-    first
-        .append(Record::Steer(Said {
-            text: "and the tests".to_string(),
-            files: Vec::new(),
-        }))
-        .unwrap();
+    first.append(Record::Steer("and the tests".into())).unwrap();
 
     let titles = |dir: Option<&str>| -> Vec<String> {
         let sessions = store.sessions(dir).unwrap();
@@ -624,7 +609,7 @@ async fn a_run_that_was_stopped_is_resumed_where_it_stopped() {
     assert_eq!(last.content.last(), Some(&text(RESUMED)));
 
     let interrupted = last.content.iter().any(|block| {
-        matches!(block, Block::ToolResult(ToolResult { id, text, is_error: true }) if id == "2" && text == INTERRUPTED)
+        matches!(block, Block::ToolResult(ToolResult { id, text, is_error: true, .. }) if id == "2" && text == INTERRUPTED)
     });
 
     assert!(interrupted, "{last:?}");
@@ -667,7 +652,13 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
         wait: Duration::from_secs(2),
     });
 
-    recorder.event(Event::Steered("in English"));
+    let steer = Said {
+        text: "in English".to_string(),
+        files: vec!["words.txt".to_string()],
+        ..Said::default()
+    };
+
+    recorder.event(Event::Steered(&steer));
 
     let _ = run(&session, &mut conversation, answers, Stopped::Killed).await;
 
@@ -679,17 +670,13 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
         cache_read: 100,
         cache_write: 20,
     };
-    let said = |text: &str| Said {
-        text: text.to_string(),
-        files: Vec::new(),
-    };
 
     assert_eq!(
         history(&entries),
         [
-            Told::Objective(said("say hi")),
+            Told::Objective("say hi".into()),
             Told::Log("request failed (overloaded); retrying in 2 s".to_string()),
-            Told::Steer(said("in English")),
+            Told::Steer(steer),
             Told::Text("Let me see".to_string()),
             Told::Turn {
                 usage,
@@ -748,9 +735,17 @@ const WRITTEN_IN_GO: &str = r#"{"seq":1,"time":"2026-11-24T10:02:11.120Z","kind"
 {"seq":5,"time":"2026-11-24T10:02:13.500Z","kind":"tool_result","payload":{"id":"t1","name":"bash","text":"a.txt","images":[{"media_type":"image/png","data":"aGk="}],"duration_ms":12}}
 {"seq":6,"time":"2026-11-24T10:02:14.000Z","kind":"context","payload":{"sections":[{"name":"instructions","text":""}]}}
 {"seq":7,"time":"2026-11-24T10:02:15.000Z","kind":"note","payload":{"type":"cancelled"}}
-{"seq":8,"time":"2026-11-24T10:03:00.000Z","kind":"compaction","payload":{"prompt":"Summarize.","text":"They asked what a screenshot is.","usage":{"input":950,"output":30,"cache_read":0,"cache_write":0},"provider":"anthropic","model":"claude-opus-5-5"}}
+{"seq":8,"time":"2026-11-24T10:03:00.000Z","kind":"compaction","payload":{"prompt":"Summarize.","text":"They asked what a screenshot is.","images":[{"media_type":"image/png","data":"aGk="}],"usage":{"input":950,"output":30,"cache_read":0,"cache_write":0},"provider":"anthropic","model":"claude-opus-5-5"}}
 {"seq":9,"time":"2026-11-24T10:03:01.000Z","kind":"harness","payload":{"text":"go on"}}
 "#;
+
+/// The picture the session written in Go has wherever one can be.
+fn picture() -> Image {
+    Image {
+        media_type: "image/png".to_string(),
+        data: "aGk=".to_string(),
+    }
+}
 
 #[test]
 fn a_session_written_in_go_is_read() {
@@ -798,7 +793,10 @@ fn a_session_written_in_go_is_read() {
             text(
                 "<context name=\"environment\">\nos: linux\n</context>\n\n<context name=\"instructions\">\nBe brief.\n</context>"
             ),
-            text("what is this\n\n[file given: shot.png]"),
+            Block::Text {
+                text: "what is this\n\n[file given: shot.png]".to_string(),
+                images: vec![picture()],
+            },
         ]
     );
 
@@ -816,6 +814,11 @@ fn a_session_written_in_go_is_read() {
             }),
         ]
     );
+
+    assert!(matches!(
+        &messages[2].content[0],
+        Block::ToolResult(result) if result.images == [picture()]
+    ));
 
     assert_eq!(
         messages[2].content[1],
@@ -836,7 +839,10 @@ fn a_session_written_in_go_is_read() {
             role: Role::User,
             content: vec![
                 text("<context name=\"environment\">\nos: linux\n</context>"),
-                text("They asked what a screenshot is."),
+                Block::Text {
+                    text: "They asked what a screenshot is.".to_string(),
+                    images: vec![picture()],
+                },
                 text("go on"),
             ],
         }]

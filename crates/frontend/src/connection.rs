@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rumbo_core::{CancellationToken, said};
+use rumbo_core::{CancellationToken, Said};
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::Serialize;
 use serde_json::Value;
@@ -308,7 +308,7 @@ impl Shared {
             return;
         }
 
-        let run = Arc::new(Run::new(self.outbox.clone(), id));
+        let run = Arc::new(Run::new(self.outbox.clone(), self.questions.clone(), id));
 
         let work = match host.start(params, run.clone()) {
             Ok(work) => work,
@@ -367,7 +367,14 @@ impl Shared {
         };
 
         match self.find(params.run) {
-            Some(run) => run.hold(id, said(&params.text, &params.files)),
+            Some(run) => run.hold(
+                id,
+                Said {
+                    text: params.text,
+                    files: params.files,
+                    ..Said::default()
+                },
+            ),
             None => self.refuse(
                 message.id,
                 jsonrpc::INVALID_PARAMS,

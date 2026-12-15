@@ -1,11 +1,13 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rumbo_core::{CancellationToken, Event, Inbox, Observer};
+use async_trait::async_trait;
+use rumbo_core::{Asker, CancellationToken, Event, Inbox, Observer, Said, ToolCall};
 use rumbo_jsonrpc as jsonrpc;
 use rumbo_provider::{Listener, Report};
 
 use crate::connection::Outbox;
+use crate::dialog::Questions;
 use crate::wire;
 
 const ENDED: &str = "the run ended before this reached the model; send it as a new task";
@@ -16,6 +18,7 @@ const ENDED: &str = "the run ended before this reached the model; send it as a n
 /// takes it. It is told what the run's requests cost, too.
 pub struct Run {
     outbox: Outbox,
+    questions: Arc<Questions>,
     /// The id of the run's request, which is how the front end names it.
     id: i64,
     cancel: CancellationToken,
@@ -39,13 +42,14 @@ struct State {
 /// model was told.
 struct Held {
     id: i64,
-    said: String,
+    said: Said,
 }
 
 impl Run {
-    pub(crate) fn new(outbox: Outbox, id: i64) -> Self {
+    pub(crate) fn new(outbox: Outbox, questions: Arc<Questions>, id: i64) -> Self {
         Self {
             outbox,
+            questions,
             id,
             cancel: CancellationToken::new(),
             state: Mutex::new(State {
@@ -75,7 +79,7 @@ impl Run {
     }
 
     /// Keeps what the front end told the run until the loop takes it.
-    pub(crate) fn hold(&self, id: i64, said: String) {
+    pub(crate) fn hold(&self, id: i64, said: Said) {
         let mut state = self.state();
 
         if state.listening {
@@ -131,6 +135,13 @@ impl Observer for Run {
                 ..wire::Event::default()
             }),
 
+            Event::ToolProgress { call, text } => self.send(wire::Event {
+                kind: wire::EVENT_TOOL_PROGRESS,
+                name: Some(&call.name),
+                text: Some(text),
+                ..wire::Event::default()
+            }),
+
             Event::ToolFinished { call, result, .. } => self.send(wire::Event {
                 kind: wire::EVENT_TOOL_FINISHED,
                 name: Some(&call.name),
@@ -162,7 +173,7 @@ impl Observer for Run {
 }
 
 impl Inbox for Run {
-    fn take(&self) -> Vec<String> {
+    fn take(&self) -> Vec<Said> {
         let mut state = self.state();
         let state = &mut *state;
 
@@ -175,6 +186,30 @@ impl Inbox for Run {
                 held.said
             })
             .collect()
+    }
+}
+
+#[async_trait]
+impl Asker for Run {
+    /// The question names the run and the tool that asks it. A cancel of the
+    /// run takes it back.
+    async fn ask(&self, call: &ToolCall, question: &str, secret: bool) -> Result<String, String> {
+        let session = self.state().session.clone();
+
+        let asked = wire::Ask {
+            run: Some(self.id),
+            session: session.as_deref(),
+            name: Some(&call.name),
+            text: question,
+            secret,
+            ..wire::Ask::default()
+        };
+
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err("cancelled".to_string()),
+            answer = self.questions.ask(&asked) => answer,
+        }
     }
 }
 

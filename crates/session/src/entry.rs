@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use rumbo_core::ToolDef;
+use rumbo_core::{Image, Said, ToolDef};
 use rumbo_provider::{Usage, WireMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,22 +65,6 @@ pub struct Section {
     pub text: String,
 }
 
-/// Words for the model, and the paths of the files a person gave with them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Said {
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-}
-
-impl Said {
-    /// What the model reads of it.
-    pub fn said(&self) -> String {
-        rumbo_core::said(&self.text, &self.files)
-    }
-}
-
 /// An answer of the model, with where it came from and what the request
 /// that asked for it was sent with.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +106,9 @@ pub struct Outcome {
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// What the result showed the model, such as a screenshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     /// How long the tool took.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub duration_ms: u64,
@@ -157,6 +144,10 @@ pub struct Compaction {
     #[serde(default)]
     pub prompt: String,
     pub text: String,
+    /// The pictures the objective came with, shown again with the summary,
+    /// which has only words for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
     #[serde(default)]
     pub usage: Usage,
     #[serde(default)]
@@ -165,6 +156,14 @@ pub struct Compaction {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Value>,
+    /// The limit on the answer, how long it took, and the rumbo that asked
+    /// for it, as an [`Assistant`] has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
 }
 
 fn is_zero(number: &u64) -> bool {
