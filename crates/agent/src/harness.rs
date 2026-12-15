@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -390,7 +391,7 @@ impl Harness {
 
         let made = Arc::new(self.store.create(New {
             dir: self.dir.display().to_string(),
-            title: title(&params.objective),
+            title: title(params),
             provider: now.chosen.provider.clone(),
             model: now.chosen.model.clone(),
             options: now.chosen.options.clone(),
@@ -685,9 +686,18 @@ fn ended(session: &Session, ending: Ending) -> Result<(), String> {
 }
 
 /// What a session is called when nobody named it: the first line of what
-/// its first run was asked, cut where it gets long.
-fn title(objective: &str) -> String {
-    let line = objective.trim().lines().next().unwrap_or_default();
+/// its first run was asked, cut where it gets long, or the name of the
+/// first file it was given when nothing else was said.
+fn title(params: &RunParams) -> String {
+    let said = params.objective.trim().lines().next();
+
+    let line = said.unwrap_or_else(|| {
+        let file = params.files.first().map(Path::new);
+
+        file.and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+    });
 
     line.chars().take(TITLE_CHARS).collect()
 }

@@ -37,6 +37,7 @@ is any program that speaks the Agent Frontend Protocol:
 ```sh
 rumbo [flags] [objective]   # work on it, in the front end chosen
 rumbo serve [flags]         # be the host of the front end that started rumbo
+rumbo sessions              # the sessions of this directory, to continue with -s
 rumbo help                  # the flags
 ```
 
@@ -84,9 +85,9 @@ you, without asking and without a sandbox.
 - A provider of rumbo's own, and its terminal UI: a provider has to be
   registered, or brought by a plugin already added, and the front end it
   comes with is `plain`.
-- The commands that show and change what is chosen, and the sessions:
-  `sessions`, `config`, `system`, `provider`, `frontend`, `plugin`, `log`,
-  `request`, and the rest. The file is edited by hand, or from a front end.
+- The commands that show and change what is chosen: `config`, `system`,
+  `provider`, `frontend`, `plugin`, `log`, `request`, and the rest. The file
+  is edited by hand, or from a front end.
 - Extensions, and the `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:

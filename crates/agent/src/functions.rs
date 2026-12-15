@@ -706,16 +706,11 @@ impl Harness {
             );
         };
 
-        // A title is one line.
-        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        session.rename(title).map_err(words)?;
 
-        if title.is_empty() {
-            return Err("a title needs some text".to_string());
-        }
+        let info = session.info();
 
-        session.rename(&title).map_err(words)?;
-
-        Ok(format!("session {} is now {title:?}", session.info().id))
+        Ok(format!("session {} is now {:?}", info.id, info.title))
     }
 
     /// Changes the provider and the model of the session, which keeps them.

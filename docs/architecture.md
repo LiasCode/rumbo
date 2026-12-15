@@ -164,7 +164,8 @@ kept.
 while they worked, so a session that is opened again can be shown as if
 every run had been followed. What a person asked in the sessions of a
 directory is told too, so it can be brought back to them; and what a
-session cost, and where a branch of it can start (`summary.rs`).
+session cost, how its last run ended, and where a branch of it can start
+(`summary.rs`).
 
 ## The agent
 
@@ -233,6 +234,10 @@ under it is given what it needs, and reads nothing by itself.
 **Command line** (`args.rs`). What rumbo is asked to do: start a front end
 and be its host, or be the host of the front end that started it, in a new
 session or one that is continued.
+
+**Sessions** (`sessions.rs`). The stored sessions, listed for a person or
+for a front end, renamed, and deleted. A harness is one session and does
+nothing with the others, so this is the program's.
 
 **What the user chose** (`home.rs`, `config.rs`, `system.rs`, `chosen.rs`).
 One file, in rumbo's one directory, that holds what somebody set and nothing
@@ -308,7 +313,8 @@ handles it inherits on Windows, which passes a program no descriptor past
 its three (`crates/frontend/src/os`). Three more are a file each: which file
 a process locks to have a session for itself, the entries themselves on Unix
 and a file beside them on Windows, where a locked file cannot be read by
-anyone else (`crates/session/src/os.rs`); how a directory is held, with a
+anyone else, nor a directory renamed while it is open
+(`crates/session/src/os.rs`); how a directory is held, with a
 file in it on Windows, which cannot lock one (`crates/files/src/lib.rs`);
 and how the system asks the program to end (`crates/cli/src/signals.rs`).
 What the processes of the harness use is asked of `ps`, which Windows does

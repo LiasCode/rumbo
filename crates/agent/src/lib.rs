@@ -19,8 +19,10 @@ mod processes;
 mod providers;
 mod skills;
 mod source;
+mod table;
 mod told;
 
 pub use configuration::{CONFIG_FILE, Change, CompactAt, Configuration, Limits, Row, Section, Set};
 pub use harness::{Error, Settings, serve};
 pub use source::Source;
+pub use table::table;

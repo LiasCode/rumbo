@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::clock;
 use crate::entry::{Entry, Record};
+use crate::os::{self, Held};
 use crate::session::Session;
 
 pub(crate) const SESSION_FILE: &str = "session.json";
@@ -26,6 +27,8 @@ pub enum SessionError {
     NotFound(String),
     #[error("session {0} is in use by another rumbo process")]
     Locked(String),
+    #[error("a title needs some text")]
+    NoTitle,
     #[error("nothing to resume: the last run of this session finished")]
     NothingToResume,
     /// A file of a session does not hold what it should.
@@ -278,13 +281,34 @@ impl Store {
 
     /// Whether a process holds the session, this one included.
     pub fn in_use(&self, id: &str) -> Result<bool, SessionError> {
-        match self.open(id) {
+        let held = self.dir(id).and_then(|dir| hold(&dir, id));
+
+        match held {
             Ok(_) => Ok(false),
             Err(SessionError::Locked(_)) => Ok(true),
             // A session that is not there is held by nobody.
             Err(SessionError::NotFound(_)) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// Gives a session the title a person chose, also one a process holds.
+    pub fn rename(&self, id: &str, title: &str) -> Result<Info, SessionError> {
+        rename(&self.dir(id)?, id, title)
+    }
+
+    /// Deletes a session and its entries, unless a process holds it.
+    pub fn delete(&self, id: &str) -> Result<(), SessionError> {
+        let dir = self.dir(id)?;
+        let held = hold(&dir, id)?;
+
+        // It is renamed first, so it is never seen half deleted.
+        let doomed = self.root.join(format!(".deleted-{id}-{}", new_id()));
+
+        os::take_away(held, &dir, &doomed).map_err(|error| refused(error, id))?;
+        fs::remove_dir_all(doomed)?;
+
+        Ok(())
     }
 
     /// What a person asked in the sessions of the directory `dir`: the
@@ -397,6 +421,38 @@ fn write(dir: &Path, described: &Described) -> Result<(), SessionError> {
     rumbo_files::replace(&dir.join(SESSION_FILE), &written)?;
 
     Ok(())
+}
+
+/// Takes the session `id`, whose directory is `dir`, for this process alone,
+/// until what it returns is dropped or the process ends.
+pub(crate) fn hold(dir: &Path, id: &str) -> Result<Held, SessionError> {
+    let entries = File::options()
+        .read(true)
+        .append(true)
+        .open(dir.join(ENTRIES_FILE))
+        .map_err(|error| refused(error, id))?;
+
+    os::hold(dir, entries).map_err(|error| refused(error, id))
+}
+
+/// What a failure of the system on the files of the session `id` says of it.
+fn refused(error: io::Error, id: &str) -> SessionError {
+    match error.kind() {
+        io::ErrorKind::NotFound => SessionError::NotFound(id.to_string()),
+        io::ErrorKind::WouldBlock => SessionError::Locked(id.to_string()),
+        _ => error.into(),
+    }
+}
+
+/// Gives the session `id`, whose directory is `dir`, a title, on one line.
+pub(crate) fn rename(dir: &Path, id: &str, title: &str) -> Result<Info, SessionError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    if title.is_empty() {
+        return Err(SessionError::NoTitle);
+    }
+
+    change(dir, id, |info| info.title = title)
 }
 
 /// Changes what the session `id`, whose directory is `dir`, is, and returns

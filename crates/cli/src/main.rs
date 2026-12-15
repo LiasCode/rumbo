@@ -12,6 +12,7 @@ mod home;
 mod host;
 mod plugins;
 mod programs;
+mod sessions;
 mod signals;
 mod start;
 mod system;
@@ -54,6 +55,7 @@ fn run(args: &[String]) -> Result<i32, Error> {
             Ok(0)
         }
 
+        Command::Sessions(asked) => sessions::run(asked),
         Command::Launch(flags) => wait(host::launch(flags)),
         Command::Serve(flags) => wait(host::serve(flags)),
     }

@@ -14,11 +14,11 @@ rumbo-core.workspace = true
 rumbo-files.workspace = true
 rumbo-provider.workspace = true
 
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-time.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

@@ -2,8 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
+use chrono::{DateTime, SecondsFormat, Utc};
 
 /// The time now, to the millisecond, so it reads back as it was written.
 pub(crate) fn now() -> SystemTime {
@@ -16,23 +15,12 @@ pub(crate) fn now() -> SystemTime {
 
 /// A time as the files write it.
 pub(crate) fn write(time: SystemTime) -> String {
-    let time = OffsetDateTime::from(time);
-
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time.year(),
-        u8::from(time.month()),
-        time.day(),
-        time.hour(),
-        time.minute(),
-        time.second(),
-        time.millisecond()
-    )
+    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// The time a file wrote, or nothing when it is not one.
 pub(crate) fn read(text: &str) -> Option<SystemTime> {
-    OffsetDateTime::parse(text, &Rfc3339)
+    DateTime::parse_from_rfc3339(text)
         .ok()
         .map(SystemTime::from)
 }

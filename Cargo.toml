@@ -35,7 +35,6 @@ serde-saphyr = { version = "3.1.0", default-features = false, features = ["deser
 serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-time = { version = "0.3.55", features = ["parsing"] }
 tokio = "1.54.2"
 tokio-util = "0.7.20"
 yaml-edit = { version = "0.3.6", default-features = false }

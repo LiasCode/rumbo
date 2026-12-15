@@ -22,6 +22,7 @@ rumbo-plain.workspace = true
 rumbo-provider.workspace = true
 rumbo-session.workspace = true
 
+chrono.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true

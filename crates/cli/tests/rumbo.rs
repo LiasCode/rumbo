@@ -760,10 +760,10 @@ async fn help_and_version_need_nothing() {
     assert_eq!(code, Some(0));
     assert!(said.starts_with("rumbo - a minimal agent harness\n"));
 
-    let (code, _, said) = home.said(&["sessions"]).await;
+    let (code, _, said) = home.said(&["log"]).await;
 
     assert_eq!(code, Some(1));
-    assert!(said.contains("rumbo sessions is not there yet"), "{said}");
+    assert!(said.contains("rumbo log is not there yet"), "{said}");
 }
 
 /// rumbo starts a front end it is given the protocol on file descriptors,
@@ -863,6 +863,72 @@ async fn rumbo_says_what_its_processes_use() {
         "{shown}"
     );
     assert_eq!(front.close().await, Some(0));
+}
+
+#[tokio::test]
+async fn the_stored_sessions_are_listed_renamed_and_deleted() {
+    let home = Home::new(&with_canned("HOME"));
+
+    replies(home.path(), "canned", &["Hello."]);
+
+    assert_eq!(home.said(&["sessions"]).await.1, "no sessions yet\n");
+    assert_eq!(home.said(&["sessions", "-json"]).await.1, "[]\n");
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+    let (answer, _) = front.ask(1, "run", json!({"objective": "say hi"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    // The session a front end works in is in use.
+    let listed = home.said(&["sessions", "-json"]).await.1;
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let used = listed[0]["used"].as_str().unwrap();
+
+    assert!(used.ends_with('Z'), "{used}");
+    assert_eq!(
+        listed,
+        json!([{
+            "session": id,
+            "title": "say hi",
+            "dir": home.work().display().to_string(),
+            "used": used,
+            "state": "done",
+            "in_use": true,
+            "turns": 1
+        }])
+    );
+
+    let (code, _, error) = home.said(&["sessions", "rm", &id]).await;
+
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        error,
+        format!("rumbo: session {id} is in use by another rumbo process\n")
+    );
+    assert_eq!(front.close().await, Some(0));
+
+    assert_eq!(
+        home.said(&["sessions", "rename", &id, "a", " better one"])
+            .await
+            .1,
+        format!("session {id} is now \"a better one\"\n")
+    );
+
+    let shown = home.said(&["sessions", "-all"]).await.1;
+    let lines: Vec<&str> = shown.lines().collect();
+
+    assert!(lines[0].starts_with("SESSION   LAST USED"), "{shown}");
+    assert!(lines[1].starts_with(&id), "{shown}");
+    assert!(lines[1].ends_with("a better one"), "{shown}");
+
+    assert_eq!(
+        home.said(&["sessions", "prune", "-yes", "1h"]).await.1,
+        "no session was last used more than 1h ago\n"
+    );
+    assert_eq!(
+        home.said(&["sessions", "rm", &id]).await.1,
+        format!("deleted session {id}\n")
+    );
+    assert_eq!(home.said(&["sessions"]).await.1, "no sessions yet\n");
 }
 
 #[tokio::test]

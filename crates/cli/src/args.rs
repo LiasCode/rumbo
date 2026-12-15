@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::sessions::{self, Sessions};
 
 pub const USAGE: &str = "\
 rumbo - a minimal agent harness
@@ -6,6 +7,8 @@ rumbo - a minimal agent harness
 Usage:
   rumbo [flags] [objective]   work in the current directory, in a front end
   rumbo serve [flags]         be the host for a front end on stdin/stdout
+  rumbo sessions [-all]       list the sessions of this directory, or of every one; they
+                              are renamed and deleted with rename, rm, and prune
   rumbo version               print the version
   rumbo help                  print this
 
@@ -29,8 +32,7 @@ RUMBO_HOME, or .rumbo in your home directory.
 /// The commands the rumbo written in Go has that this one does not yet.
 /// They are refused by name, so that one of them is not taken for a task
 /// and given to the model.
-const LATER: [&str; 13] = [
-    "sessions",
+const LATER: [&str; 12] = [
     "skills",
     "log",
     "request",
@@ -50,6 +52,8 @@ const LATER: [&str; 13] = [
 pub enum Command {
     Help,
     Version,
+    /// Do something with the stored sessions.
+    Sessions(Sessions),
     /// Start a front end and be its host.
     Launch(Flags),
     /// Be the host of the front end that started rumbo.
@@ -81,6 +85,8 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
     match first.as_str() {
         "help" | "-h" | "-help" | "--help" => Ok(Command::Help),
         "version" | "-version" | "--version" => Ok(Command::Version),
+
+        "sessions" => sessions::parse(&args[1..]).map(Command::Sessions),
 
         "serve" => {
             let flags = flags(&args[1..])?;
@@ -254,9 +260,9 @@ mod tests {
 
         // A command of the rumbo written in Go is not a task for the model.
         assert_eq!(
-            parsed(&["sessions", "list"]).unwrap_err(),
-            "rumbo sessions is not there yet in this version; to give \"sessions\" to the \
-             model as a task, run: rumbo -- sessions list"
+            parsed(&["log", "ab12"]).unwrap_err(),
+            "rumbo log is not there yet in this version; to give \"log\" to the model as a \
+             task, run: rumbo -- log ab12"
         );
     }
 

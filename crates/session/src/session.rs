@@ -1,15 +1,16 @@
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use rumbo_core::{Conversation, Said};
 use serde_json::Value;
 
+use crate::clock;
 use crate::entry::{Context, Entry, Note, NoteKind, Record, Section, System};
+use crate::os::Held;
 use crate::store::{self, ENTRIES_FILE, Info, SessionError, read_entries};
 use crate::transcript::{RESUMED, State, build};
-use crate::{clock, os};
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,48 +32,30 @@ pub struct Session {
     /// The file of the entries.
     path: PathBuf,
     log: Mutex<Log>,
-    /// What holds the session, where it is not the entries themselves.
-    _held: Option<File>,
 }
 
 /// Where the entries are appended, and the last of them.
 #[derive(Debug)]
 struct Log {
-    file: File,
+    held: Held,
     seq: u64,
 }
 
 impl Session {
     pub(crate) fn open(info: Info, dir: PathBuf) -> Result<Self, SessionError> {
         let path = dir.join(ENTRIES_FILE);
-
-        let file = match File::options().read(true).append(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(SessionError::NotFound(info.id));
-            }
-            Err(error) => return Err(error.into()),
-        };
-
-        let held = match os::hold(&dir, &file) {
-            Ok(held) => held,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Err(SessionError::Locked(info.id));
-            }
-            Err(error) => return Err(error.into()),
-        };
-
+        let held = store::hold(&dir, &info.id)?;
         let (entries, whole) = read_entries(&path)?;
 
         // A line a process died writing is cut off, so the next entry
         // starts a line of its own. Through another open file, since one
         // open for appending cannot cut what it appends to on every system.
-        if whole < file.metadata()?.len() {
+        if whole < held.entries.metadata()?.len() {
             File::options().write(true).open(&path)?.set_len(whole)?;
         }
 
         let log = Log {
-            file,
+            held,
             seq: entries.last().map_or(0, |last| last.seq),
         };
 
@@ -81,7 +64,6 @@ impl Session {
             dir,
             path,
             log: Mutex::new(log),
-            _held: held,
         })
     }
 
@@ -95,7 +77,11 @@ impl Session {
 
     /// Gives the session the title a person chose.
     pub fn rename(&self, title: &str) -> Result<(), SessionError> {
-        self.change(|info| info.title = title.to_string())
+        let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
+
+        *info = store::rename(&self.dir, &info.id, title)?;
+
+        Ok(())
     }
 
     /// Keeps what the session uses from now on: its provider, the model,
@@ -149,11 +135,11 @@ impl Session {
 
         line.push('\n');
 
-        log.file.write_all(line.as_bytes())?;
-        log.file.sync_all()?;
+        log.held.entries.write_all(line.as_bytes())?;
+        log.held.entries.sync_all()?;
 
         // This is when the session was last used, which listing reads back.
-        log.file.set_modified(entry.time)?;
+        log.held.entries.set_modified(entry.time)?;
         log.seq = entry.seq;
 
         Ok(entry)

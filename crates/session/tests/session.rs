@@ -13,8 +13,8 @@ use rumbo_core::{
 };
 use rumbo_provider::{Listener, ProviderError, Report, Usage};
 use rumbo_session::{
-    Ending, New, NoteKind, Point, RESUMED, Record, Recorder, Said, Session, SessionError, Stamp,
-    Store, Summary, System, Told, build, history, points, summarize,
+    Ending, New, NoteKind, Point, RESUMED, Record, Recorder, RunState, Said, Session, SessionError,
+    Stamp, Store, Summary, System, Told, build, history, points, summarize,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -288,6 +288,57 @@ fn a_session_is_one_process_s_at_a_time() {
         Err(SessionError::NotFound(_))
     ));
     assert!(!store.in_use("0000aaaa").unwrap());
+}
+
+#[test]
+fn a_session_no_process_holds_can_be_deleted() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path());
+    let session = store.create(new("/work", "")).unwrap();
+    let other = store.create(new("/work", "")).unwrap().info().id;
+    let id = session.info().id;
+
+    assert!(matches!(store.delete(&id), Err(SessionError::Locked(_))));
+    assert!(store.session(&id).is_ok());
+
+    drop(session);
+    store.delete(&id).unwrap();
+
+    assert!(matches!(store.delete(&id), Err(SessionError::NotFound(_))));
+    assert_eq!(store.sessions(None).unwrap()[0].id, other);
+
+    // Nothing of it is left.
+    let left = std::fs::read_dir(data.path().join("sessions")).unwrap();
+
+    assert_eq!(left.count(), 1);
+}
+
+#[test]
+fn a_session_says_how_its_last_run_ended() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path());
+    let session = store.create(new("/work", "")).unwrap();
+    let state = || summarize(&session.entries().unwrap()).state;
+
+    assert_eq!(state(), RunState::New);
+
+    for (ending, ended) in [
+        (Ending::Done, RunState::Done),
+        (Ending::Failed("no".to_string()), RunState::Failed),
+        (Ending::Cancelled, RunState::Cancelled),
+    ] {
+        session.begin(&system(), Vec::new(), "go", &[]).unwrap();
+
+        assert_eq!(state(), RunState::Interrupted);
+
+        session.finish(&ending).unwrap();
+
+        assert_eq!(state(), ended);
+    }
+
+    session.resume(&system(), Vec::new()).unwrap();
+
+    assert_eq!(state(), RunState::Interrupted);
 }
 
 #[test]
@@ -711,6 +762,7 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
     assert_eq!(
         summarize(&entries),
         Summary {
+            state: RunState::Failed,
             requests: 2,
             spent: Usage {
                 input: 20,

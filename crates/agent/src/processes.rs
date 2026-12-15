@@ -11,6 +11,8 @@ use std::time::Duration;
 use rumbo_frontend::{ProcessRole, ProcessUse};
 use tokio::process::Command;
 
+use crate::table::table;
+
 /// How long `ps` has to answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -227,26 +229,6 @@ pub(crate) fn written(processes: &[ProcessUse]) -> String {
         ]);
     }
 
-    let widths: [usize; 5] = std::array::from_fn(|column| {
-        rows.iter()
-            .map(|row| row[column].chars().count())
-            .max()
-            .unwrap_or_default()
-    });
-
-    let mut lines: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let cells: Vec<String> = row
-                .iter()
-                .zip(widths)
-                .map(|(cell, width)| format!("{cell:width$}"))
-                .collect();
-
-            cells.join("  ").trim_end().to_string()
-        })
-        .collect();
-
     let count = match processes.len() {
         1 => "1 process".to_string(),
         count => format!("{count} processes"),
@@ -254,13 +236,12 @@ pub(crate) fn written(processes: &[ProcessUse]) -> String {
 
     // Memory two processes share is counted in each, so the sum is the most
     // they can hold together.
-    lines.push(format!(
-        "{count}, at most {} of memory, {} of processor time",
+    format!(
+        "{}\n{count}, at most {} of memory, {} of processor time",
+        table(&rows),
         memory(processes.iter().map(|process| process.memory).sum()),
         time(processes.iter().map(|process| process.cpu).sum())
-    ));
-
-    lines.join("\n")
+    )
 }
 
 fn memory(bytes: u64) -> String {
