@@ -17,5 +17,6 @@ pub use connection::{Connection, FrontendError, Handle};
 pub use host::{Finished, Host, Work};
 pub use run::Run;
 pub use wire::{
-    Attached, Described, HostResult, Item, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, VERSION,
+    Attached, Described, History, HostResult, Item, Past, RunParams, SOURCE_HOST, SOURCE_PROVIDER,
+    State, Status, VERSION,
 };

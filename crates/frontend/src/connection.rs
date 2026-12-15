@@ -255,8 +255,18 @@ impl Shared {
             Some(wire::DESCRIBE) => self.describe(&message, host, active),
             Some(wire::INVOKE) => self.invoke(&message, host).await,
 
-            Some(wire::HISTORY) => missing("this host keeps no history"),
-            Some(wire::RECALL) => missing("this host keeps nothing to recall"),
+            Some(wire::HISTORY) => match host.history() {
+                Some(history) => self.told(message.id, history.as_ref().map(told)),
+                None => missing("this host keeps no history"),
+            },
+
+            Some(wire::RECALL) => match host.recall() {
+                Some(asked) => {
+                    self.told(message.id, asked.map(|asked| wire::RecallResult { asked }))
+                }
+                None => missing("this host keeps nothing to recall"),
+            },
+
             Some(wire::PROCESSES) => missing("this host does not say what its processes use"),
             Some(method) => missing(&format!("unknown method: {method}")),
         }
@@ -435,6 +445,18 @@ impl Shared {
         }
     }
 
+    /// Answers a request with what the host told, or with why it did not.
+    fn told<T: Serialize, E: AsRef<str>>(&self, id: Option<i64>, told: Result<T, E>) {
+        let Some(id) = id else {
+            return;
+        };
+
+        match told {
+            Ok(told) => self.outbox.result(id, &told),
+            Err(error) => self.outbox.failure(id, jsonrpc::INTERNAL, error.as_ref()),
+        }
+    }
+
     /// Answers a request with why it is not done. A notification is not
     /// answered.
     fn refuse(&self, id: Option<i64>, code: i64, message: &str) {
@@ -473,6 +495,20 @@ impl Shared {
 
     fn calls(&self) -> MutexGuard<'_, HashMap<i64, CancellationToken>> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A history as it travels: in events that name its session.
+fn told(history: &wire::History) -> wire::HistoryResult<'_> {
+    let session = history.session.as_deref();
+
+    wire::HistoryResult {
+        session,
+        events: history
+            .events
+            .iter()
+            .map(|past| past.event(session))
+            .collect(),
     }
 }
 

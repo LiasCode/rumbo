@@ -7,9 +7,10 @@ A minimal agent harness, extensible by design.
 > holds only what has been rewritten so far: the core, which is the agent
 > loop and the tools the model acts with; the providers, which are how the
 > loop reaches a model; the protocol that connects a front end, which is
-> how a person reaches the loop; and the sessions, which are how a
-> conversation is kept. There is no program to use yet, only examples. The
-> version written in Go, which can be used, is in the `main` branch.
+> how a person reaches the loop; the sessions, which are how a conversation
+> is kept; and the agent, which puts them together and is the harness.
+> There is no program to use yet, only examples. The version written in
+> Go, which can be used, is in the `main` branch.
 
 rumbo gives the model four tools of its own (`read`, `write`, `edit`, and
 the system's shell) and a short system prompt. It has no plan mode, no
@@ -31,20 +32,20 @@ Protocol, a model works on one task in the current directory:
 cargo run -p rumbo-provider --example ask -- <model> "<task>" <provider command...>
 ```
 
-A front end is any program that speaks the Agent Frontend Protocol. It
-starts a host, which works in the directory it is started in, and speaks
-with it on the host's stdin and stdout:
-
-```sh
-cargo run -p rumbo-frontend --example serve -- <model> <provider command...>
-```
-
 In a session the work is kept, under the directory `<data>`, and goes on
 later from where it was left. `new` starts one and prints its id; an empty
 task continues a run that was stopped:
 
 ```sh
 cargo run -p rumbo-session --example task -- <data> <session|new> <model> "<task>" <provider command...>
+```
+
+The harness is all of it together, for a front end, which is any program
+that speaks the Agent Frontend Protocol. A front end starts it in the
+directory to work in, and speaks with it on its stdin and stdout:
+
+```sh
+cargo run -p rumbo-agent --example serve -- <data> <session|new> <model> <provider command...>
 ```
 
 rumbo gives the model your rights: it reads, writes, and runs commands as

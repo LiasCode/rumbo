@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 rumbo-core = { path = "crates/core" }
+rumbo-frontend = { path = "crates/frontend" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
 rumbo-procgroup = { path = "crates/procgroup" }
 rumbo-provider = { path = "crates/provider" }

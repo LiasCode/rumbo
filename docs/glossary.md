@@ -77,7 +77,10 @@ worked.
 what the agent does. The host speaks the Agent Frontend Protocol with it.
 
 **Host.** The process that runs the loop for a front end, and owns the
-tools and the providers. It shows nothing itself.
+session, the tools, and the providers. It shows nothing itself.
+
+**Harness.** rumbo itself: the loop at work in a session, with a provider,
+for a front end. It is what the host of a front end is.
 
 **Objective.** What a person asks a run for, in their words, with the paths
 of the files they gave with it.

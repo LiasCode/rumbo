@@ -10,8 +10,8 @@ use rumbo_core::{
     Response, Stop, ToolCall, ToolResult,
 };
 use rumbo_frontend::{
-    Attached, Connection, Described, Finished, FrontendError, Handle, Host, HostResult, Run,
-    RunParams, SOURCE_PROVIDER, State, Work,
+    Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
+    Past, Run, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, Status, Work,
 };
 use rumbo_provider::{Listener, ProviderError, Report, Usage};
 use serde_json::{Value, json};
@@ -99,6 +99,8 @@ struct Scripted {
     handle: Mutex<Option<Handle>>,
     /// Lets `describe` answer.
     described: Notify,
+    /// What the session holds, for a host that keeps one.
+    past: Option<History>,
 }
 
 #[async_trait]
@@ -146,6 +148,16 @@ impl Host for Scripted {
             _ => Err(format!("the host has no function {name}")),
         }
     }
+
+    fn history(&self) -> Option<Result<History, String>> {
+        self.past.clone().map(Ok)
+    }
+
+    fn recall(&self) -> Option<Result<Vec<String>, String>> {
+        self.past
+            .as_ref()
+            .map(|_| Ok(vec!["and its tests".to_string(), "fix it".to_string()]))
+    }
 }
 
 /// A connected front end and the host that serves it.
@@ -157,6 +169,11 @@ struct Session {
 }
 
 async fn serve(script: Script) -> Session {
+    serve_with(script, None).await
+}
+
+/// Serves a front end with a host whose session holds `past`.
+async fn serve_with(script: Script, past: Option<History>) -> Session {
     let (connection, front, _) = open(json!({"result": {"protocol": 3, "name": "test"}})).await;
     let connection = connection.unwrap();
     let handle = connection.handle();
@@ -165,6 +182,7 @@ async fn serve(script: Script) -> Session {
         script,
         handle: Mutex::new(Some(handle.clone())),
         described: Notify::new(),
+        past,
     });
 
     let served = tokio::spawn(connection.serve(host.clone()));
@@ -665,6 +683,110 @@ async fn what_the_host_does_not_have_is_not_found() {
         .await;
 
     assert_eq!(session.front.read().await["id"], 5);
+}
+
+#[tokio::test]
+async fn a_history_is_told_in_the_events_of_the_runs_that_made_it() {
+    let past = History {
+        session: Some("4cf0261c".to_string()),
+        events: vec![
+            Past::Context {
+                sections: vec!["environment".to_string()],
+            },
+            Past::Objective {
+                text: "fix it".to_string(),
+                files: vec!["log.txt".to_string()],
+            },
+            Past::Steer {
+                text: "and its tests".to_string(),
+                files: Vec::new(),
+            },
+            Past::Text("Let me look".to_string()),
+            Past::ToolStarted {
+                name: "read".to_string(),
+                args: r#"{"path": "a.txt"}"#.to_string(),
+            },
+            Past::ToolFinished {
+                name: "read".to_string(),
+                result: "no such file".to_string(),
+                failed: true,
+            },
+            Past::Turn {
+                usage: Usage {
+                    input: 900,
+                    output: 40,
+                    ..Usage::default()
+                },
+                context: 940,
+                window: None,
+            },
+            Past::Log {
+                text: "the conversation was summarized".to_string(),
+                source: SOURCE_HOST,
+            },
+            Past::Turn {
+                usage: Usage::default(),
+                context: 0,
+                window: None,
+            },
+            Past::Ended {
+                status: Status::Failed,
+                text: "the model refused".to_string(),
+                took: Some(Duration::from_millis(12_840)),
+            },
+            Past::Ended {
+                status: Status::Done,
+                text: String::new(),
+                took: None,
+            },
+        ],
+    };
+
+    let mut session = serve_with(ends_with(Ok(())), Some(past)).await;
+
+    session
+        .front
+        .send(json!({"id": 1, "method": "history"}))
+        .await;
+
+    let zero = json!({"input": 0, "output": 0, "cache_read": 0, "cache_write": 0});
+
+    assert_eq!(
+        session.front.read().await["result"],
+        json!({"session": "4cf0261c", "events": [
+            {"type": "context", "session": "4cf0261c", "sections": ["environment"]},
+            {"type": "objective", "session": "4cf0261c", "text": "fix it", "files": ["log.txt"]},
+            {"type": "steer", "session": "4cf0261c", "text": "and its tests"},
+            {"type": "text", "session": "4cf0261c", "text": "Let me look"},
+            {"type": "tool_started", "session": "4cf0261c", "name": "read", "args": {"path": "a.txt"}},
+            {"type": "tool_finished", "session": "4cf0261c", "name": "read", "result": "no such file", "failed": true},
+            {"type": "turn", "session": "4cf0261c", "usage": {"input": 900, "output": 40, "cache_read": 0, "cache_write": 0}, "context": 940},
+            {"type": "log", "session": "4cf0261c", "text": "the conversation was summarized", "source": "host"},
+            {"type": "turn", "session": "4cf0261c", "usage": zero},
+            {"type": "ended", "session": "4cf0261c", "status": "failed", "text": "the model refused", "took": 12840},
+            {"type": "ended", "session": "4cf0261c", "status": "done"},
+        ]})
+    );
+
+    session
+        .front
+        .send(json!({"id": 2, "method": "recall", "params": {}}))
+        .await;
+
+    assert_eq!(
+        session.front.read().await["result"],
+        json!({"asked": ["and its tests", "fix it"]})
+    );
+
+    // A new session holds nothing yet, and has no id.
+    let mut session = serve_with(ends_with(Ok(())), Some(History::default())).await;
+
+    session
+        .front
+        .send(json!({"id": 1, "method": "history"}))
+        .await;
+
+    assert_eq!(session.front.read().await["result"], json!({"events": []}));
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
 //! What travels between the host and a front end, as
 //! `docs/frontend-protocol.md` specifies it.
 
+use std::time::Duration;
+
 use rumbo_provider::{Description, Function, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,7 +111,7 @@ pub(crate) struct RunResult {
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
+pub enum Status {
     Done,
     Failed,
     Cancelled,
@@ -231,8 +233,190 @@ pub(crate) struct Event<'a> {
     /// How many the model holds, when the provider said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<u64>,
+    /// The names of the ambient sections sent to the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sections: Option<&'a [String]>,
+    /// The paths of the files a person gave with what they said.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub files: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    /// How long a run took, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub took: Option<u64>,
 }
 
+/// The arguments of a call as the model wrote them. What is not JSON, as
+/// those of an answer that was cut, travels as a JSON string.
+pub(crate) fn args(written: &str) -> Box<RawValue> {
+    RawValue::from_string(written.to_string())
+        .unwrap_or_else(|_| serde_json::value::to_raw_value(written).unwrap_or_default())
+}
+
+/// What the host's session holds, told in events, oldest first, so a front
+/// end can show a session it continues as if it had followed every run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct History {
+    /// The session, which a new one that holds nothing does not have yet.
+    pub session: Option<String>,
+    pub events: Vec<Past>,
+}
+
+/// One thing a session's history tells: what a run told while it worked,
+/// and what a front end knows without being told of the runs it follows
+/// itself, what each was asked and how each ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Past {
+    /// Ambient context was sent to the model, by the names of its sections.
+    Context {
+        sections: Vec<String>,
+    },
+    /// The objective a run was given, and the files given with it.
+    Objective {
+        text: String,
+        files: Vec<String>,
+    },
+    /// What the person told a run while it worked.
+    Steer {
+        text: String,
+        files: Vec<String>,
+    },
+    /// The model's text, whole rather than in pieces.
+    Text(String),
+    ToolStarted {
+        name: String,
+        args: String,
+    },
+    ToolFinished {
+        name: String,
+        result: String,
+        failed: bool,
+    },
+    /// One answer of the model. `context` is zero where the conversation
+    /// had just been replaced by a summary.
+    Turn {
+        usage: Usage,
+        context: u64,
+        window: Option<u64>,
+    },
+    /// A diagnostic, and whose it is.
+    Log {
+        text: String,
+        source: &'static str,
+    },
+    /// How a run ended, why when it failed, and how long it took, when the
+    /// session knows.
+    Ended {
+        status: Status,
+        text: String,
+        took: Option<Duration>,
+    },
+}
+
+impl Past {
+    /// The event that tells it. A history names no run, since the ids of
+    /// runs belong to the connection that asked for them.
+    pub(crate) fn event<'a>(&'a self, session: Option<&'a str>) -> Event<'a> {
+        let event = Event {
+            session,
+            ..Event::default()
+        };
+
+        match self {
+            Past::Context { sections } => Event {
+                kind: EVENT_CONTEXT,
+                sections: Some(sections),
+                ..event
+            },
+
+            Past::Objective { text, files } => Event {
+                kind: EVENT_OBJECTIVE,
+                text: Some(text),
+                files,
+                ..event
+            },
+
+            Past::Steer { text, files } => Event {
+                kind: EVENT_STEER,
+                text: Some(text),
+                files,
+                ..event
+            },
+
+            Past::Text(text) => Event {
+                kind: EVENT_TEXT,
+                text: Some(text),
+                ..event
+            },
+
+            Past::ToolStarted {
+                name,
+                args: written,
+            } => Event {
+                kind: EVENT_TOOL_STARTED,
+                name: Some(name),
+                args: Some(args(written)),
+                ..event
+            },
+
+            Past::ToolFinished {
+                name,
+                result,
+                failed,
+            } => Event {
+                kind: EVENT_TOOL_FINISHED,
+                name: Some(name),
+                result: Some(result),
+                failed: *failed,
+                ..event
+            },
+
+            Past::Turn {
+                usage,
+                context,
+                window,
+            } => Event {
+                kind: EVENT_TURN,
+                usage: Some(*usage),
+                context: Some(*context).filter(|context| *context > 0),
+                window: *window,
+                ..event
+            },
+
+            Past::Log { text, source } => Event {
+                kind: EVENT_LOG,
+                text: Some(text),
+                source: Some(source),
+                ..event
+            },
+
+            Past::Ended { status, text, took } => Event {
+                kind: EVENT_ENDED,
+                status: Some(*status),
+                text: Some(text.as_str()).filter(|text| !text.is_empty()),
+                took: took.map(|took| took.as_millis() as u64),
+                ..event
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct HistoryResult<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<&'a str>,
+    pub events: Vec<Event<'a>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RecallResult {
+    pub asked: Vec<String>,
+}
+
+pub(crate) const EVENT_CONTEXT: &str = "context";
+pub(crate) const EVENT_OBJECTIVE: &str = "objective";
+pub(crate) const EVENT_STEER: &str = "steer";
+pub(crate) const EVENT_ENDED: &str = "ended";
 pub(crate) const EVENT_TEXT: &str = "text";
 pub(crate) const EVENT_TOOL_STARTED: &str = "tool_started";
 pub(crate) const EVENT_TOOL_FINISHED: &str = "tool_finished";

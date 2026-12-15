@@ -1,7 +1,7 @@
 //! A host for one front end, which is all it takes to give the loop of the
 //! core someone to work for:
 //!
-//!     cargo run -p rumbo-frontend --example serve -- <model> <provider command...>
+//!     cargo run -p rumbo-frontend --example host -- <model> <provider command...>
 //!
 //! It speaks the Agent Frontend Protocol (docs/frontend-protocol.md) on its
 //! stdin and stdout, so the front end is whatever starts it. The provider

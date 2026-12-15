@@ -4,7 +4,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use rumbo_core::{CancellationToken, Event, Inbox, Observer};
 use rumbo_jsonrpc as jsonrpc;
 use rumbo_provider::{Listener, Report};
-use serde_json::value::RawValue;
 
 use crate::connection::Outbox;
 use crate::wire;
@@ -128,7 +127,7 @@ impl Observer for Run {
             Event::ToolStarted(call) => self.send(wire::Event {
                 kind: wire::EVENT_TOOL_STARTED,
                 name: Some(&call.name),
-                args: Some(raw(&call.args)),
+                args: Some(wire::args(&call.args)),
                 ..wire::Event::default()
             }),
 
@@ -202,11 +201,4 @@ impl Listener for Run {
             }),
         }
     }
-}
-
-/// The arguments of a call as the model wrote them. What is not JSON, as
-/// those of an answer that was cut, travels as a JSON string.
-fn raw(args: &str) -> Box<RawValue> {
-    RawValue::from_string(args.to_string())
-        .unwrap_or_else(|_| serde_json::value::to_raw_value(args).unwrap_or_default())
 }

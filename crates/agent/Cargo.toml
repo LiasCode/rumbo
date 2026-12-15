@@ -1,0 +1,25 @@
+[package]
+name = "rumbo-agent"
+description = "The rumbo harness: the loop at work in a session, with a provider, for a front end"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-frontend.workspace = true
+rumbo-provider.workspace = true
+rumbo-session.workspace = true
+
+async-trait.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "macros", "sync", "time"] }

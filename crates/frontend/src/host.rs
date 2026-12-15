@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::run::Run;
-use crate::wire::{Described, HostResult, RunParams};
+use crate::wire::{Described, History, HostResult, RunParams};
 
 /// The work of a run that was accepted, which ends when the run does.
 pub type Work = Pin<Box<dyn Future<Output = Finished> + Send>>;
@@ -36,4 +36,18 @@ pub trait Host: Send + Sync {
     /// Calls a function of the host, one of those it said it has when the
     /// connection opened.
     async fn function(&self, name: &str, params: Option<Value>) -> Result<HostResult, String>;
+
+    /// Tells what the host's session holds, or nothing when the host keeps
+    /// no history. It is answered before the next request is read, so a
+    /// front end that asks for it before a run gets it whole.
+    fn history(&self) -> Option<Result<History, String>> {
+        None
+    }
+
+    /// Tells what the person asked in the sessions of the host's
+    /// directory, most recent first and each once, or nothing when the
+    /// host keeps none of it.
+    fn recall(&self) -> Option<Result<Vec<String>, String>> {
+        None
+    }
 }

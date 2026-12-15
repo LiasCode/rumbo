@@ -5,11 +5,12 @@ built in layers, each a crate of its own, so what a layer may know of the
 others is what its dependencies say: a layer depends on the ones under it,
 and never the other way.
 
-There are four layers so far: the core, which is the loop and the tools;
-on it the providers, which are how the loop reaches a model; and on both,
-beside each other, the front ends, which are how a person reaches the loop,
-and the sessions, which are how a conversation is kept. What comes next is
-the program that puts them together.
+There are five layers: the core, which is the loop and the tools; on it
+the providers, which are how the loop reaches a model; on both, beside each
+other, the front ends, which are how a person reaches the loop, and the
+sessions, which are how a conversation is kept; and on all of them the
+agent, which puts them together and is the harness. What comes next is the
+program a person starts, with what they chose for it.
 
 ## The core
 
@@ -142,6 +143,30 @@ while they worked, so a session that is opened again can be shown as if
 every run had been followed. What a person asked in the sessions of a
 directory is told too, so it can be brought back to them.
 
+## The agent
+
+The agent layer (`crates/agent`) is the harness: the layers put together.
+It is the host of one front end, and runs the loop in a session, with a
+provider, for whoever is at the other end of the connection. Each layer
+under it knows its own part; this is the only one that knows they are
+parts of one thing, and it adds nothing of its own to what a run does.
+
+**Harness** (`harness.rs`). What the host does for its front end. A run
+starts from what the session's entries add up to, with what it was asked
+added to them, or with the note that it goes on; the loop works on that
+with the provider and the tools; and the run's ending is left in the
+session. It answers what the session holds, what was asked in its
+directory, and what the provider offers. A harness is given its provider
+as something that answers and can be described (`source.rs`), so it does
+not know that a provider is a process.
+
+**Followers** (`followers.rs`, `told.rs`). The loop reports to one
+observer, and a run has two that follow it: the recorder of its session
+and the run of the front end. They are told through one, the recorder
+first, so what a person is shown is already kept. The other way, what a
+session tells of its past is put in the words the front end protocol has
+for it, since neither of the two layers knows the other.
+
 ## The framing of the protocols
 
 Both protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
@@ -164,9 +189,9 @@ Windows, where a locked file cannot be read by anyone else.
 
 **A layer knows only the layers under it.** The core knows no other layer,
 the providers know only the core, and the front ends and the sessions each
-know those two and not each other. What a layer above needs from the loop
-it gets through the traits the core defines, and what it needs the loop to
-know it puts in the conversation.
+know those two and not each other; the agent knows them all. What a layer
+above needs from the loop it gets through the traits the core defines, and
+what it needs the loop to know it puts in the conversation.
 
 **The request is the conversation and nothing else.** The loop sends the
 system prompt, the messages, and the tool declarations as they are, and
@@ -225,6 +250,13 @@ the model was sent at every turn.
 done, failed, or cancelled. A run without one was killed. That is what
 makes continuing it possible, and why a failure is never only on the
 screen.
+
+**A harness is one session.** It starts in a new session, which its first
+run makes, or continues one, works in it one run at a time, and ends with
+it: it does not list the others or move to another. So each session has
+its own provider processes and its own tools, and what goes wrong in one
+stays there. A front end that shows several sessions starts a harness for
+each.
 
 **A session is one process's at a time.** A process holds a lock on a
 session while it works in it, which the system drops when the process
