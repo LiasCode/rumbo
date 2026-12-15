@@ -82,6 +82,22 @@ session, the tools, and the providers. It shows nothing itself.
 **Harness.** rumbo itself: the loop at work in a session, with a provider,
 for a front end. It is what the host of a front end is.
 
+**Program.** A provider or a front end, as something rumbo starts: a
+command, and the configuration it is started with. It is one the user
+registered, or one a plugin brings.
+
+**Configuration.** The values chosen for a program, which it is given when
+it starts. Their meaning is the program's own. For a provider, those it
+describes as options are also the values its requests take when nothing
+else is chosen.
+
+**Setting.** A value chosen for rumbo itself, such as the provider a new
+session starts with.
+
+**Plugin.** A directory that brings programs rumbo has kinds of, all at
+once, named in its manifest. What it brings is there without being
+registered, and what the user chooses for it goes over what it comes with.
+
 **Objective.** What a person asks a run for, in their words, with the paths
 of the files they gave with it.
 

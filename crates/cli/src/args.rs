@@ -1,0 +1,269 @@
+use crate::error::Error;
+
+pub const USAGE: &str = "\
+rumbo - a minimal agent harness
+
+Usage:
+  rumbo [flags] [objective]   work in the current directory, in a front end
+  rumbo serve [flags]         be the host for a front end on stdin/stdout
+  rumbo version               print the version
+  rumbo help                  print this
+
+Flags:
+  -c             continue the latest session started in this directory
+  -r             resume the unfinished run of that session, without a new objective
+  -s <session>   continue the given session
+  -p <provider>  provider of the session (default: the default_provider setting)
+  -m <model>     model of the session (default: the model set for its provider)
+  -o <n>=<v>     a provider option of the session, such as -o effort=high; may be
+                 repeated, and an empty value gives one back to the provider's
+  -f <name>      front end for this start (default: the frontend setting)
+
+A new session keeps what -p, -m, and -o choose. One that is continued uses
+them for this start.
+
+What is chosen is read from config.yaml in rumbo's directory, which is
+RUMBO_HOME, or .rumbo in your home directory.
+";
+
+/// The commands the rumbo written in Go has that this one does not yet.
+/// They are refused by name, so that one of them is not taken for a task
+/// and given to the model.
+const LATER: [&str; 13] = [
+    "sessions",
+    "skills",
+    "log",
+    "request",
+    "config",
+    "system",
+    "provider",
+    "frontend",
+    "extension",
+    "plugin",
+    "provide",
+    "attach",
+    "extend",
+];
+
+/// What rumbo is asked to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    /// Start a front end and be its host.
+    Launch(Flags),
+    /// Be the host of the front end that started rumbo.
+    Serve(Flags),
+}
+
+/// What a start is given on the command line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// Continue the latest session of the directory.
+    pub latest: bool,
+    /// Continue the unfinished run of the session.
+    pub resume: bool,
+    pub session: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    /// The options chosen, each a name and its value, in the order given.
+    pub options: Vec<(String, String)>,
+    pub frontend: Option<String>,
+    /// What comes after the flags, as one text.
+    pub objective: String,
+}
+
+pub fn parse(args: &[String]) -> Result<Command, Error> {
+    let Some(first) = args.first() else {
+        return Ok(Command::Launch(Flags::default()));
+    };
+
+    match first.as_str() {
+        "help" | "-h" | "-help" | "--help" => Ok(Command::Help),
+        "version" | "-version" | "--version" => Ok(Command::Version),
+
+        "serve" => {
+            let flags = flags(&args[1..])?;
+
+            if flags.frontend.is_some() {
+                return Err(Error::said(
+                    "serve is the host of the front end that started it; -f is for rumbo to start one",
+                ));
+            }
+
+            Ok(Command::Serve(flags))
+        }
+
+        later if LATER.contains(&later) => Err(Error::said(format!(
+            "rumbo {later} is not there yet in this version; to give {later:?} to the model \
+             as a task, run: rumbo -- {}",
+            args.join(" ")
+        ))),
+
+        _ => Ok(Command::Launch(flags(args)?)),
+    }
+}
+
+/// Reads the flags, which come before the objective. A word that is not a
+/// flag starts the objective, and so does what comes after `--`, whatever
+/// it looks like.
+fn flags(args: &[String]) -> Result<Flags, Error> {
+    let mut flags = Flags::default();
+    let mut rest = args.iter();
+    let mut objective: Vec<&str> = Vec::new();
+
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            objective.extend(rest.by_ref().map(String::as_str));
+            break;
+        }
+
+        let Some(flag) = arg.strip_prefix('-').filter(|flag| !flag.is_empty()) else {
+            objective.push(arg);
+            objective.extend(rest.by_ref().map(String::as_str));
+            break;
+        };
+
+        // A value is the next word, or what follows the flag's `=`.
+        let (name, written) = match flag.split_once('=') {
+            Some((name, written)) => (name, Some(written)),
+            None => (flag, None),
+        };
+
+        if matches!(name, "c" | "r") {
+            if written.is_some() {
+                return Err(Error::said(format!("-{name} takes no value")));
+            }
+
+            match name {
+                "c" => flags.latest = true,
+                _ => flags.resume = true,
+            }
+
+            continue;
+        }
+
+        if !matches!(name, "s" | "p" | "m" | "o" | "f") {
+            return Err(Error::said(format!(
+                "-{name} is not a flag of rumbo; rumbo help lists them"
+            )));
+        }
+
+        let Some(value) = written.or_else(|| rest.next().map(String::as_str)) else {
+            return Err(Error::said(format!("-{name} needs a value")));
+        };
+
+        match name {
+            "s" => flags.session = Some(value.to_string()),
+            "p" => flags.provider = Some(value.to_string()),
+            "m" => flags.model = Some(value.to_string()),
+            "f" => flags.frontend = Some(value.to_string()),
+
+            _ => match value.split_once('=') {
+                Some((option, value)) if !option.is_empty() => {
+                    flags.options.push((option.to_string(), value.to_string()));
+                }
+
+                _ => {
+                    return Err(Error::said(format!(
+                        "-o takes name=value, such as -o effort=high, got {value:?}"
+                    )));
+                }
+            },
+        }
+    }
+
+    flags.objective = objective.join(" ").trim().to_string();
+
+    Ok(flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Command, String> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+
+        parse(&args).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn flags_come_before_the_objective() {
+        let command = parsed(&[
+            "-c",
+            "-m",
+            "big",
+            "-o",
+            "effort=high",
+            "-o=note=a=b",
+            "-f=plain",
+            "fix",
+            "-the",
+            "bug",
+        ]);
+
+        assert_eq!(
+            command,
+            Ok(Command::Launch(Flags {
+                latest: true,
+                model: Some("big".to_string()),
+                options: vec![
+                    ("effort".to_string(), "high".to_string()),
+                    ("note".to_string(), "a=b".to_string()),
+                ],
+                frontend: Some("plain".to_string()),
+                objective: "fix -the bug".to_string(),
+                ..Flags::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn what_comes_after_two_dashes_is_the_objective() {
+        let Ok(Command::Launch(flags)) = parsed(&["-r", "--", "sessions", "-c"]) else {
+            panic!("it is a start");
+        };
+
+        assert!(flags.resume && !flags.latest);
+        assert_eq!(flags.objective, "sessions -c");
+    }
+
+    #[test]
+    fn serve_takes_the_flags_but_the_front_end() {
+        let Ok(Command::Serve(flags)) = parsed(&["serve", "-s", "ab12", "-p", "local"]) else {
+            panic!("it is serve");
+        };
+
+        assert_eq!(flags.session.as_deref(), Some("ab12"));
+        assert_eq!(flags.provider.as_deref(), Some("local"));
+        assert!(parsed(&["serve", "-f", "plain"]).is_err());
+    }
+
+    #[test]
+    fn what_is_not_understood_is_refused() {
+        assert_eq!(
+            parsed(&["-x"]).unwrap_err(),
+            "-x is not a flag of rumbo; rumbo help lists them"
+        );
+
+        assert_eq!(parsed(&["-s"]).unwrap_err(), "-s needs a value");
+        assert_eq!(parsed(&["-c=yes"]).unwrap_err(), "-c takes no value");
+        assert!(parsed(&["-o", "effort"]).is_err());
+        assert!(parsed(&["-o", "=high"]).is_err());
+
+        // A command of the rumbo written in Go is not a task for the model.
+        assert_eq!(
+            parsed(&["sessions", "list"]).unwrap_err(),
+            "rumbo sessions is not there yet in this version; to give \"sessions\" to the \
+             model as a task, run: rumbo -- sessions list"
+        );
+    }
+
+    #[test]
+    fn help_and_version_are_commands() {
+        assert_eq!(parsed(&["--help"]), Ok(Command::Help));
+        assert_eq!(parsed(&["version"]), Ok(Command::Version));
+        assert_eq!(parsed(&[]), Ok(Command::Launch(Flags::default())));
+    }
+}

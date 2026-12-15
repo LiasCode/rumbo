@@ -18,7 +18,13 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+
+[target."cfg(unix)".dependencies]
+command-fds.workspace = true
+
+[target."cfg(windows)".dependencies]
+interprocess.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-std", "test-util"] }

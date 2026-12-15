@@ -13,18 +13,19 @@ person uses: it sends objectives and shows what the agent does. The host owns
 the session, the tools, and the loop, and shows nothing itself.
 
 The host's side of it is the `rumbo-frontend` crate
-([crates/frontend](../crates/frontend)), and the host is the harness, the
-`rumbo-agent` crate ([crates/agent](../crates/agent)). Together they do not
-do yet all that this document says of the host. There is no `rumbo`
-program, and nothing starts a front end: the harness speaks the protocol
-over the streams it is given, which [its
-example](../crates/agent/examples/serve.rs) does on its stdin and stdout,
-as `rumbo serve` will. It does not say what its processes use, so
-`processes` is not found. It reaches a provider only for its answers, so
-`invoke` calls only the host's own functions, and the host asks nothing
-with `ask`. It has no ambient context, no tool of its says what it is
-doing, and it does not summarize a conversation, so it sends no `context`
-and no `tool_progress` events, though a history tells the context and the
+([crates/frontend](../crates/frontend)); the host is the harness, the
+`rumbo-agent` crate ([crates/agent](../crates/agent)), and `rumbo` is the
+program that starts it ([crates/cli](../crates/cli)). Together they do not
+do yet all that this document says of the host. rumbo comes with no front
+end of its own, so one has to be registered, or brought by a plugin, and a
+start does not choose `tui` or `plain` by itself. A session that is
+continued uses what `-p`, `-m`, and `-o` choose for that start and does not
+keep it. The host does not say what its processes use, so `processes` is
+not found. It reaches a provider only for its answers, so `invoke` calls
+only the host's own functions, and the host asks nothing with `ask`. It
+has no ambient context, no tool of its says what it is doing, and it does
+not summarize a conversation, so it sends no `context` and no
+`tool_progress` events, though a history tells the context and the
 summaries a session already holds. The files given with a `steer` reach
 the model, and a history tells them in the text of the steer, not in its
 `files`. And of the [functions of the host](#functions-of-the-host) it has

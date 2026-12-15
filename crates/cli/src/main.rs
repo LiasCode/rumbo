@@ -1,0 +1,73 @@
+//! The rumbo program: the command line, and the place where what the user
+//! chose is read and the parts are put together. It finds the session, the
+//! provider, and the front end a start uses, starts the front end, and
+//! hands the harness (`rumbo-agent`) what it needs.
+
+mod args;
+mod config;
+mod error;
+mod home;
+mod host;
+mod options;
+mod plugins;
+mod programs;
+mod signals;
+mod start;
+
+use std::env;
+use std::future::Future;
+use std::process;
+
+use args::Command;
+use error::Error;
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+
+    let code = match run(&args) {
+        Ok(code) => code,
+
+        Err(error) => {
+            eprintln!("rumbo: {error}");
+
+            1
+        }
+    };
+
+    process::exit(code);
+}
+
+/// Does what the command line asks, and returns the exit code.
+fn run(args: &[String]) -> Result<i32, Error> {
+    match args::parse(args)? {
+        Command::Help => {
+            print!("{}", args::USAGE);
+
+            Ok(0)
+        }
+
+        Command::Version => {
+            println!("rumbo {}", env!("CARGO_PKG_VERSION"));
+
+            Ok(0)
+        }
+
+        Command::Launch(flags) => wait(host::launch(flags)),
+        Command::Serve(flags) => wait(host::serve(flags)),
+    }
+}
+
+/// Runs a host to its end.
+fn wait(host: impl Future<Output = Result<i32, Error>>) -> Result<i32, Error> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    let ended = runtime.block_on(host);
+
+    // What still waits to read the terminal is left behind: nothing more
+    // is read once the host ended.
+    runtime.shutdown_background();
+
+    ended
+}

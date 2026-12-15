@@ -14,6 +14,7 @@ repository = "https://github.com/LiasCode/rumbo"
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+rumbo-agent = { path = "crates/agent" }
 rumbo-core = { path = "crates/core" }
 rumbo-frontend = { path = "crates/frontend" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
@@ -22,9 +23,12 @@ rumbo-provider = { path = "crates/provider" }
 rumbo-session = { path = "crates/session" }
 
 async-trait = "0.1.92"
+command-fds = { version = "0.3.4", features = ["tokio"] }
+interprocess = "2.4.11"
 memchr = "2.8.4"
 nix = { version = "0.32.0", features = ["signal"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"

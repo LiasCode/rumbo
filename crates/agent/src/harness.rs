@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{Loop, SYSTEM_PROMPT, Tool};
+use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT, Tool};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
     Run, RunParams, SOURCE_PROVIDER, State, Work,
 };
-use rumbo_provider::{Diagnostics, Function, ProviderModel, RETRY_WAITS};
+use rumbo_provider::{Description, Diagnostics, Function, ProviderModel, RETRY_WAITS};
 use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, System, history};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -41,10 +41,19 @@ pub struct Settings {
     /// nothing chose one, which leaves it to the session that is
     /// continued, or to each run.
     pub model: String,
-    /// The values chosen for the provider's options, as an object.
+    /// The values chosen for the provider's options, as an object. `None`
+    /// leaves them to the session that is continued, and an empty object
+    /// says none is chosen.
     pub options: Option<Value>,
+    /// The provider's configuration, as an object. The provider is started
+    /// with it by whoever makes it; the harness reads from it the values of
+    /// what the provider describes as options, which go with every request
+    /// under those chosen.
+    pub config: Option<Value>,
     /// The limit on the length of an answer. `None` is the provider's own.
     pub max_tokens: Option<u32>,
+    /// Ends a run that keeps going. `None` means no limit.
+    pub max_turns: Option<usize>,
     /// What the user already asked for, which the front end is to run.
     pub objective: Option<String>,
     /// Whether the user asked to continue the session's unfinished run.
@@ -63,13 +72,14 @@ pub enum Error {
 }
 
 /// Is the host of the front end that reads `writer` and writes `reader`,
-/// until the front end closes the connection or asks the host to quit.
-/// `connect` makes the provider, given where its diagnostics go, which is
-/// to the front end.
+/// until the front end closes the connection or asks the host to quit, or
+/// `stop` is cancelled, which is how the system ends it. `connect` makes
+/// the provider, given where its diagnostics go, which is to the front end.
 pub async fn serve<R, W>(
     reader: R,
     writer: W,
     settings: Settings,
+    stop: CancellationToken,
     connect: impl FnOnce(Diagnostics) -> Arc<dyn Source>,
 ) -> Result<(), Error>
 where
@@ -86,20 +96,24 @@ where
     };
 
     // A session keeps the directory it was started in, and what it uses,
-    // unless this start chose otherwise.
+    // unless this start chose otherwise. What it chose for one provider is
+    // not for another.
     let info = session.as_ref().map(|session| session.info());
+    let kept = info.filter(|info| info.provider.is_empty() || info.provider == settings.provider);
 
     let dir = info.map_or_else(|| settings.dir.clone(), |info| PathBuf::from(&info.dir));
 
-    let model = match info {
+    let model = match kept {
         Some(info) if settings.model.is_empty() => info.model.clone(),
         _ => settings.model.clone(),
     };
 
-    let options = match info {
+    let options = match kept {
         Some(info) if settings.options.is_none() => info.options.clone(),
         _ => settings.options.clone(),
     };
+
+    let options = options.filter(|options| options.as_object().is_none_or(|set| !set.is_empty()));
 
     let attached = Attached {
         dir: dir.display().to_string(),
@@ -120,6 +134,16 @@ where
 
     let connection = Connection::open(reader, writer, &attached).await?;
     let handle = connection.handle();
+
+    // What ends the harness from outside ends it as a front end that goes
+    // away does: the run in progress is cancelled, and recorded as such.
+    let ended = handle.clone();
+    let stopping = stop.clone();
+
+    let watch = tokio::spawn(async move {
+        stopping.cancelled().await;
+        ended.shutdown();
+    });
 
     // The provider's diagnostics are for the person, so they are events:
     // the harness never writes to a terminal.
@@ -145,11 +169,14 @@ where
         name: settings.provider,
         model,
         options,
+        config: settings.config,
         max_tokens: settings.max_tokens,
+        max_turns: settings.max_turns,
     };
 
     let served = connection.serve(Arc::new(harness)).await;
 
+    watch.abort();
     provider.close().await;
     tools.close();
 
@@ -170,8 +197,12 @@ struct Harness {
     /// What the provider is called.
     name: String,
     model: String,
+    /// The values chosen for the provider's options.
     options: Option<Value>,
+    /// The provider's configuration.
+    config: Option<Value>,
     max_tokens: Option<u32>,
+    max_turns: Option<usize>,
 }
 
 impl Harness {
@@ -226,9 +257,9 @@ impl Host for Harness {
             return Err("no model is chosen; give the run one with model".to_string());
         }
 
-        // What a run says of the options goes over what is in force, one
+        // What a run says of the options goes over those chosen, one
         // option at a time.
-        let stamp = Stamp {
+        let mut stamp = Stamp {
             provider: self.name.clone(),
             model: model.clone(),
             options: over(self.options.as_ref(), params.options.as_ref()),
@@ -261,6 +292,8 @@ impl Host for Harness {
         let tools = self.tools.clone();
         let system = self.system.clone();
         let dir = self.dir.clone();
+        let config = self.config.clone();
+        let max_turns = self.max_turns;
 
         Ok(Box::pin(async move {
             let id = session.info().id.clone();
@@ -285,6 +318,27 @@ impl Host for Harness {
                 }
             };
 
+            // The options the provider's configuration sets are under
+            // those chosen, and only the provider says which they are. A
+            // provider that does not start is told as the run's failure.
+            if let Some(config) = &config {
+                match provider.describe().await {
+                    Ok(offers) => {
+                        stamp.options =
+                            over(configured(config, &offers).as_ref(), stamp.options.as_ref());
+                    }
+
+                    Err(error) => {
+                        let ending = Ending::Failed(error.to_string());
+
+                        return Finished {
+                            session: Some(id),
+                            result: ended(&session, ending),
+                        };
+                    }
+                }
+            }
+
             // The run stops when the front end cancels it, and also when
             // it cannot be recorded, which is no cancel of the person's.
             let stop = run.cancel().child_token();
@@ -308,12 +362,12 @@ impl Host for Harness {
                 dir,
                 observer: followers.clone(),
                 inbox: Some(run.clone()),
-                max_turns: None,
+                max_turns,
             };
 
-            let ended = agent_loop.run(&mut conversation, &stop).await;
+            let ran = agent_loop.run(&mut conversation, &stop).await;
 
-            let ending = match (ended, followers.recorder.failed()) {
+            let ending = match (ran, followers.recorder.failed()) {
                 (_, Some(unrecorded)) => {
                     Ending::Failed(format!("the run could not be recorded: {unrecorded}"))
                 }
@@ -322,19 +376,9 @@ impl Host for Harness {
                 (Err(error), None) => Ending::Failed(error.to_string()),
             };
 
-            // Every run leaves its ending in the session. One that cannot
-            // did not end well, whatever the model did.
-            let result = match (session.finish(&ending), ending) {
-                (Err(error), _) => {
-                    Err(format!("the end of the run could not be recorded: {error}"))
-                }
-                (Ok(()), Ending::Failed(why)) => Err(why),
-                (Ok(()), Ending::Done | Ending::Cancelled) => Ok(()),
-            };
-
             Finished {
                 session: Some(id),
-                result,
+                result: ended(&session, ending),
             }
         }))
     }
@@ -346,10 +390,15 @@ impl Host for Harness {
             .await
             .map_err(|error| error.to_string())?;
 
+        let set = self
+            .config
+            .as_ref()
+            .and_then(|config| configured(config, &offers));
+
         Ok(Described {
             provider: self.name.clone(),
             model: self.model.clone(),
-            options: self.options.clone(),
+            options: over(set.as_ref(), self.options.as_ref()),
             offers,
         })
     }
@@ -387,6 +436,36 @@ impl Host for Harness {
 
         Some(asked.map_err(|error| error.to_string()))
     }
+}
+
+/// Leaves the ending of a run in its session, and says how the run ended.
+/// Every run leaves one; a run that cannot did not end well, whatever the
+/// model did.
+fn ended(session: &Session, ending: Ending) -> Result<(), String> {
+    match (session.finish(&ending), ending) {
+        (Err(error), _) => Err(format!("the end of the run could not be recorded: {error}")),
+        (Ok(()), Ending::Failed(why)) => Err(why),
+        (Ok(()), Ending::Done | Ending::Cancelled) => Ok(()),
+    }
+}
+
+/// The fields of a provider's configuration that the provider describes as
+/// options, which are the values its requests take when nothing else is
+/// chosen.
+fn configured(config: &Value, offers: &Description) -> Option<Value> {
+    let fields = config.as_object()?;
+
+    let options: serde_json::Map<String, Value> = offers
+        .options
+        .iter()
+        .filter_map(|option| Some((option.name.clone(), fields.get(&option.name)?.clone())))
+        .collect();
+
+    if options.is_empty() {
+        return None;
+    }
+
+    Some(Value::Object(options))
 }
 
 /// What a session is called when nobody named it: the first line of what

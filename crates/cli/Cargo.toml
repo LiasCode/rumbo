@@ -1,0 +1,31 @@
+[package]
+name = "rumbo-cli"
+description = "The rumbo program: the command line, and what the user chose for it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rumbo"
+path = "src/main.rs"
+
+[dependencies]
+rumbo-agent.workspace = true
+rumbo-core.workspace = true
+rumbo-frontend.workspace = true
+rumbo-provider.workspace = true
+rumbo-session.workspace = true
+
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std", "macros", "rt", "signal"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "time"] }

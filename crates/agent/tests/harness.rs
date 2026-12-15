@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_agent::{Error, Settings, Source, serve};
-use rumbo_core::{Block, OnText, Stop};
+use rumbo_core::{Block, CancellationToken, OnText, Stop};
 use rumbo_provider::{
     Choice, CompleteParams, Completion, Description, Provider, ProviderError, Usage,
 };
@@ -96,6 +96,8 @@ struct FrontEnd {
     /// What the host said when the connection opened.
     hello: Value,
     provider: Arc<Canned>,
+    /// Ends the harness from outside, as a signal does.
+    stop: CancellationToken,
     served: JoinHandle<Result<(), Error>>,
 }
 
@@ -182,13 +184,22 @@ async fn start(settings: Settings, held: usize) -> FrontEnd {
     });
 
     let source: Arc<dyn Source> = provider.clone();
-    let served = tokio::spawn(serve(host_reads, host_writes, settings, |_| source));
+    let stop = CancellationToken::new();
+
+    let served = tokio::spawn(serve(
+        host_reads,
+        host_writes,
+        settings,
+        stop.clone(),
+        |_| source,
+    ));
 
     let mut front = FrontEnd {
         lines: BufReader::new(from_host).lines(),
         writer: to_host,
         hello: Value::Null,
         provider,
+        stop,
         served,
     };
 
@@ -297,6 +308,7 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
         tokio::io::empty(),
         tokio::io::sink(),
         settings(data.path(), Some(&id), ""),
+        CancellationToken::new(),
         |_| Arc::new(Canned::default()),
     )
     .await;
@@ -506,4 +518,112 @@ async fn what_a_person_says_to_a_run_is_kept_before_it_is_answered() {
     assert_eq!(front.next().await, None);
 
     soon(front.served).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_options_the_provider_is_configured_with_are_under_those_chosen() {
+    let data = tempfile::tempdir().unwrap();
+
+    let configured = Settings {
+        // Of its configuration the provider describes only effort as an
+        // option, so the rest does not go with a request.
+        config: Some(json!({"effort": "medium", "base_url": "http://localhost"})),
+        options: Some(json!({"verbose": true})),
+        ..settings(data.path(), None, "small")
+    };
+
+    let mut front = start(configured, 0).await;
+
+    let (described, _) = front.ask(1, "describe", json!({})).await;
+
+    assert_eq!(
+        described["result"]["options"],
+        json!({"effort": "medium", "verbose": true})
+    );
+
+    let (answer, events) = front.ask(2, "run", json!({"objective": "go"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    assert!(
+        events[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("small {\"effort\":\"medium\",\"verbose\":true} heard")
+    );
+
+    let (_, events) = front
+        .ask(
+            3,
+            "run",
+            json!({"objective": "go", "options": {"effort": "high"}}),
+        )
+        .await;
+
+    assert!(
+        events[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("small {\"effort\":\"high\",\"verbose\":true} heard")
+    );
+
+    // The session keeps what was chosen for it, not what the provider is
+    // configured with, which can change under it.
+    let info = Store::new(data.path()).session(&id).unwrap();
+
+    assert_eq!(info.options, Some(json!({"verbose": true})));
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn what_a_session_chose_for_one_provider_is_not_for_another() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    let (answer, _) = front.ask(1, "run", json!({"objective": "go"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    front.close().await;
+
+    let other = Settings {
+        provider: "other".to_string(),
+        options: None,
+        ..settings(data.path(), Some(&id), "")
+    };
+
+    let mut front = start(other, 0).await;
+
+    assert_eq!(front.hello["provider"], "other");
+    assert_eq!(front.hello["model"], "");
+
+    let (described, _) = front.ask(1, "describe", json!({})).await;
+
+    assert!(described["result"].get("options").is_none());
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn a_harness_that_is_stopped_from_outside_leaves_its_run_cancelled() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 1).await;
+
+    front
+        .send(json!({"id": 1, "method": "run", "params": {"objective": "go"}}))
+        .await;
+
+    soon(front.provider.asked.notified()).await;
+    front.stop.cancel();
+
+    // The connection is over, as when the front end goes away.
+    while front.next().await.is_some() {}
+
+    soon(front.served).await.unwrap().unwrap();
+
+    let sessions = Store::new(data.path()).sessions(None).unwrap();
+
+    assert_eq!(
+        kinds(data.path(), &sessions[0].id),
+        ["system", "user", "cancelled"]
+    );
 }

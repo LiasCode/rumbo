@@ -1,0 +1,137 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::{Map, Value};
+
+use crate::config::{self, Config};
+use crate::error::Error;
+use crate::home::Home;
+
+/// The file at a plugin's root that says what it brings.
+const MANIFEST: &str = "plugin.yaml";
+
+/// In a command of a manifest, the directory the plugin is in, wherever it
+/// was added from.
+const PLUGIN: &str = "{plugin}";
+
+/// What a plugin says it brings. A plugin is a directory that brings
+/// programs rumbo already has kinds of, all at once; its programs are
+/// there without being registered.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "the key is accepted, and what it holds is not read yet"
+    )]
+    name: IgnoredAny,
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "the key is accepted, and what it holds is not read yet"
+    )]
+    description: IgnoredAny,
+    /// How its programs are built, which adding a plugin does.
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "the key is accepted, and what it holds is not read yet"
+    )]
+    build: IgnoredAny,
+    #[serde(default)]
+    providers: Option<BTreeMap<String, Brought>>,
+    #[serde(default)]
+    frontends: Option<BTreeMap<String, Brought>>,
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "the key is accepted, and what it holds is not read yet"
+    )]
+    extensions: IgnoredAny,
+}
+
+/// A program of a plugin: the command that starts it, and the
+/// configuration the plugin gives it, which what the user sets goes over.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brought {
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub config: Option<Map<String, Value>>,
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "the key is accepted, and what it holds is not read yet"
+    )]
+    replaces: IgnoredAny,
+}
+
+/// The kinds of programs a plugin brings that rumbo starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Provider,
+    Frontend,
+}
+
+/// The program of a kind called `name` that a plugin brings, with its
+/// command as it is run where the plugin is. The plugins are looked at in
+/// the order of their names.
+pub fn brought(
+    config: &Config,
+    home: &Home,
+    kind: Kind,
+    name: &str,
+) -> Result<Option<Brought>, Error> {
+    for (plugin, added) in &config.plugins {
+        let source = added.as_ref().and_then(|added| added.source.as_deref());
+        let dir = dir(home, plugin, source);
+        let manifest = manifest(&dir).map_err(|why| {
+            Error::said(format!("the plugin {plugin}, in {}: {why}", dir.display()))
+        })?;
+
+        let programs = match kind {
+            Kind::Provider => manifest.providers,
+            Kind::Frontend => manifest.frontends,
+        };
+
+        let Some(mut program) = programs.and_then(|mut programs| programs.remove(name)) else {
+            continue;
+        };
+
+        let here = dir.display().to_string();
+
+        for word in &mut program.command {
+            *word = word.replace(PLUGIN, &here);
+        }
+
+        return Ok(Some(program));
+    }
+
+    Ok(None)
+}
+
+/// Where a plugin is: the directory it was added from, or the copy of its
+/// repository rumbo keeps.
+fn dir(home: &Home, name: &str, source: Option<&str>) -> PathBuf {
+    match source {
+        Some(source) if !remote(source) => PathBuf::from(source),
+        _ => home.data.join("plugins").join(name),
+    }
+}
+
+/// Whether a source is the address of a Git repository, and not a
+/// directory.
+fn remote(source: &str) -> bool {
+    source.contains("://") || source.starts_with("git@")
+}
+
+fn manifest(dir: &Path) -> Result<Manifest, String> {
+    let written = fs::read_to_string(dir.join(MANIFEST))
+        .map_err(|error| format!("its {MANIFEST} could not be read: {error}"))?;
+
+    config::read(&written).map_err(|error| format!("{MANIFEST}: {error}"))
+}

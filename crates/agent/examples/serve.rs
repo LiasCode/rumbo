@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use rumbo_agent::{Settings, serve};
+use rumbo_core::CancellationToken;
 use rumbo_provider::Pool;
 
 #[tokio::main(flavor = "current_thread")]
@@ -36,10 +37,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // which is to the front end.
     let command = command.to_vec();
 
+    // Nothing ends this harness but its front end.
+    let stop = CancellationToken::new();
+
     serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
         settings,
+        stop,
         |diagnostics| Arc::new(Pool::new(command, None, diagnostics)),
     )
     .await?;

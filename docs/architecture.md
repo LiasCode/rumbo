@@ -5,12 +5,12 @@ built in layers, each a crate of its own, so what a layer may know of the
 others is what its dependencies say: a layer depends on the ones under it,
 and never the other way.
 
-There are five layers: the core, which is the loop and the tools; on it
-the providers, which are how the loop reaches a model; on both, beside each
+There are six layers: the core, which is the loop and the tools; on it the
+providers, which are how the loop reaches a model; on both, beside each
 other, the front ends, which are how a person reaches the loop, and the
-sessions, which are how a conversation is kept; and on all of them the
-agent, which puts them together and is the harness. What comes next is the
-program a person starts, with what they chose for it.
+sessions, which are how a conversation is kept; on all of them the agent,
+which puts them together and is the harness; and on the agent the program
+a person starts, which gives the harness what they chose for it.
 
 ## The core
 
@@ -112,6 +112,12 @@ work of a run, what the provider offers, and the functions of the host,
 which are what a person can ask of the host itself, whatever the provider.
 A program puts the loop and a provider behind it.
 
+**Process** (`process.rs`, `os/`). A front end the host starts itself. It
+keeps the terminal the host was started in, to draw on it and read its
+keys, so the protocol goes apart from it, on two streams the program is
+given besides its three. A front end that starts the host needs none of
+this: the protocol is then on the host's stdin and stdout.
+
 ## The sessions
 
 The session layer (`crates/session`) is how a conversation is kept. A
@@ -158,7 +164,9 @@ with the provider and the tools; and the run's ending is left in the
 session. It answers what the session holds, what was asked in its
 directory, and what the provider offers. A harness is given its provider
 as something that answers and can be described (`source.rs`), so it does
-not know that a provider is a process.
+not know that a provider is a process. The options a request takes are
+laid one over another: those the provider's configuration sets, then those
+chosen for the session, then those a run chooses for itself.
 
 **Followers** (`followers.rs`, `told.rs`). The loop reports to one
 observer, and a run has two that follow it: the recorder of its session
@@ -166,6 +174,39 @@ and the run of the front end. They are told through one, the recorder
 first, so what a person is shown is already kept. The other way, what a
 session tells of its past is put in the words the front end protocol has
 for it, since neither of the two layers knows the other.
+
+## The program
+
+The program (`crates/cli`) is `rumbo`, what a person starts. It is the only
+part that reads what the user chose and the command line; from them it
+works out what one start uses, and hands it to the harness. Everything
+under it is given what it needs, and reads nothing by itself.
+
+**Command line** (`args.rs`). What rumbo is asked to do: start a front end
+and be its host, or be the host of the front end that started it, in a new
+session or one that is continued.
+
+**What the user chose** (`home.rs`, `config.rs`). One file, in rumbo's one
+directory, that holds what somebody set and nothing else. It is the file
+the rumbo written in Go keeps, and this one only reads it. A key rumbo
+does not know is refused, so that a misspelled one is not ignored.
+
+**Programs and plugins** (`programs.rs`, `plugins.rs`). A provider and a
+front end are programs rumbo starts, found by name: the one the user
+registered with its command, or the one a plugin brings, with what the
+user chose for it over what it comes with. A plugin is a directory whose
+manifest says the programs it brings.
+
+**Start** (`start.rs`, `options.rs`). What a start uses: the session it
+continues, its provider with the model and the options chosen, and the
+front end. What is wrong with any of them is said here, before anything
+starts.
+
+**Host** (`host.rs`, `signals.rs`). Starts the front end, gives the
+harness its ends of the protocol and its provider, and ends as the front
+end does. The terminal's interrupt does not end it, since the front end
+decides what that key means; when the system asks it to end, the run in
+progress is cancelled and recorded as such.
 
 ## The framing of the protocols
 
@@ -175,23 +216,28 @@ messages say is each protocol's own.
 
 ## The operating system
 
-What differs between Linux, macOS, and Windows is kept in two places, each
-with a file per system, so the rest of the code is the same on all of them:
-how a program is started in a group of its own and that group stopped
-(`crates/procgroup`), which every layer that starts programs uses, and the
-shell the shell tool runs, bash on Unix and PowerShell on Windows
-(`crates/core/src/tools/os`). The sessions have one more, in one file
-(`crates/session/src/os.rs`): which file a process locks to have a session
-for itself, the entries themselves on Unix and a file beside them on
-Windows, where a locked file cannot be read by anyone else.
+What differs between Linux, macOS, and Windows is kept in three places,
+each with a file per system, so the rest of the code is the same on all of
+them: how a program is started in a group of its own and that group
+stopped (`crates/procgroup`), which every layer that starts programs uses;
+the shell the shell tool runs, bash on Unix and PowerShell on Windows
+(`crates/core/src/tools/os`); and how a front end the host starts is given
+its ends of the protocol, as the file descriptors 3 and 4 on Unix and as
+two handles it inherits on Windows, which passes a program no descriptor
+past its three (`crates/frontend/src/os`). Two more are a file each: which
+file a process locks to have a session for itself, the entries themselves
+on Unix and a file beside them on Windows, where a locked file cannot be
+read by anyone else (`crates/session/src/os.rs`), and how the system asks
+the program to end (`crates/cli/src/signals.rs`).
 
 ## Rules the design depends on
 
 **A layer knows only the layers under it.** The core knows no other layer,
 the providers know only the core, and the front ends and the sessions each
-know those two and not each other; the agent knows them all. What a layer
-above needs from the loop it gets through the traits the core defines, and
-what it needs the loop to know it puts in the conversation.
+know those two and not each other; the agent knows them all, and the
+program is on top. What a layer above needs from the loop it gets through
+the traits the core defines, and what it needs the loop to know it puts in
+the conversation.
 
 **The request is the conversation and nothing else.** The loop sends the
 system prompt, the messages, and the tool declarations as they are, and
@@ -257,6 +303,13 @@ it: it does not list the others or move to another. So each session has
 its own provider processes and its own tools, and what goes wrong in one
 stays there. A front end that shows several sessions starts a harness for
 each.
+
+**What the user chose is read in one place.** Only the program reads the
+configuration file, the environment, and the command line. Each layer
+under it is given what it needs, so none of them behaves differently for
+something it found by itself. What cannot be what was meant, a key nobody
+knows or an option the provider does not have, stops rumbo before a front
+end starts, instead of being guessed.
 
 **A session is one process's at a time.** A process holds a lock on a
 session while it works in it, which the system drops when the process
