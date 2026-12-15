@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 struct Script {
     answers: Mutex<VecDeque<Result<Completion, ProviderError>>>,
     asked: Mutex<Vec<String>>,
+    /// Whether it tells the text of an answer as it is written.
+    streams: bool,
 }
 
 impl Script {
@@ -22,6 +24,16 @@ impl Script {
         Arc::new(Self {
             answers: Mutex::new(answers.into()),
             asked: Mutex::default(),
+            streams: true,
+        })
+    }
+
+    /// A provider that says its answers only when they are whole.
+    fn silent(answers: Vec<Result<Completion, ProviderError>>) -> Arc<Self> {
+        Arc::new(Self {
+            answers: Mutex::new(answers.into()),
+            asked: Mutex::default(),
+            streams: false,
         })
     }
 }
@@ -45,7 +57,9 @@ impl Provider for Script {
 
         let answer = self.answers.lock().unwrap().pop_front().unwrap();
 
-        if let Ok(completion) = &answer {
+        if let Ok(completion) = &answer
+            && self.streams
+        {
             for block in &completion.content {
                 if let Block::Text { text } = block {
                     on_text(text);
@@ -212,5 +226,47 @@ async fn a_request_that_cannot_succeed_later_is_not_sent_again() {
         assert_eq!(stop, Err(failure.to_string()));
         assert_eq!(provider.asked.lock().unwrap().len(), 1);
         assert!(reports.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_told_before_it_is_reported_however_the_provider_tells_it() {
+    for provider in [
+        Script::new(vec![said("Hello.")]),
+        Script::silent(vec![said("Hello.")]),
+    ] {
+        let reports = Arc::new(Reports::default());
+        let model = model_of(provider, reports.clone());
+
+        let messages = [Message {
+            role: Role::User,
+            content: vec![Block::Text {
+                text: "hello".to_string(),
+            }],
+        }];
+
+        let request = Request {
+            system: "Be brief.",
+            messages: &messages,
+            tools: &[],
+        };
+
+        // What is told goes where the reports go, to see their order.
+        let heard = reports.clone();
+
+        model
+            .respond(request, &mut |text: &str| {
+                heard.0.lock().unwrap().push(format!("text: {text}"));
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *reports.0.lock().unwrap(),
+            [
+                "text: Hello.",
+                "answered: 10 in, 2 out, window Some(200000)"
+            ]
+        );
     }
 }

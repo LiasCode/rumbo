@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rumbo_core::{Model, ModelError, OnText, Request, Response};
+use rumbo_core::{Block, Model, ModelError, OnText, Request, Response};
 use serde_json::Value;
 
 use crate::provider::{CompleteParams, Provider, ProviderError};
@@ -88,12 +88,29 @@ impl Model for ProviderModel {
         };
 
         let mut waits = self.retry_waits.iter();
+        let mut streamed = false;
 
         loop {
             let started = Instant::now();
 
-            let error = match self.provider.complete(params, on_text).await {
+            let mut written = |text: &str| {
+                streamed = true;
+                on_text(text);
+            };
+
+            let error = match self.provider.complete(params, &mut written).await {
                 Ok(completion) => {
+                    // Telling the text as it is written is optional for a
+                    // provider. Without it the text is told here, so it
+                    // comes before the report of the answer either way.
+                    if !streamed {
+                        for block in &completion.content {
+                            if let Block::Text { text } = block {
+                                on_text(text);
+                            }
+                        }
+                    }
+
                     self.listener.report(Report::Answered {
                         usage: completion.usage,
                         context_window: completion.context_window,
