@@ -21,6 +21,7 @@ pub(crate) const INVOKE: &str = "invoke";
 pub(crate) const HISTORY: &str = "history";
 pub(crate) const RECALL: &str = "recall";
 pub(crate) const PROCESSES: &str = "processes";
+pub(crate) const ASK: &str = "ask";
 
 /// Whose line a `log` event is: something the host did on its own, or the
 /// provider's own output.
@@ -28,7 +29,9 @@ pub const SOURCE_HOST: &str = "host";
 pub const SOURCE_PROVIDER: &str = "provider";
 
 /// Whose function an `invoke` calls. The provider's is the default.
+pub(crate) const TARGET_PROVIDER: &str = "provider";
 pub(crate) const TARGET_HOST: &str = "host";
+pub(crate) const TARGET_EXTENSION: &str = "extension";
 
 /// What a front end is told it is attached to, when the connection opens.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -141,9 +144,29 @@ pub(crate) struct Cancel {
 pub(crate) struct Invoke {
     #[serde(default)]
     pub name: String,
-    pub params: Option<Value>,
+    pub params: Option<Box<RawValue>>,
     #[serde(default)]
     pub target: String,
+    /// Which extension's, when the target is one.
+    #[serde(default)]
+    pub extension: String,
+}
+
+/// A question for the person, from the function of an `invoke`.
+#[derive(Default, Serialize)]
+pub(crate) struct Ask<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invoke: Option<i64>,
+    pub text: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// What the person typed.
+#[derive(Deserialize)]
+pub(crate) struct Typed {
+    #[serde(default)]
+    pub text: String,
 }
 
 /// What the session's provider offers and what is in force there, from
@@ -211,6 +234,9 @@ pub(crate) struct Event<'a> {
     /// run, such as a provider's diagnostics, has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<i64>,
+    /// The id of the request that called the function that says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invoke: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -11,10 +11,10 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::provider::ProviderError;
+use crate::provider::{Dialog, ProviderError};
 use crate::wire::{self, Description};
 
 /// How long a provider gets to answer after a cancel or a shutdown.
@@ -51,12 +51,25 @@ pub(crate) struct Connection {
 struct Call {
     method: &'static str,
     params: Box<RawValue>,
+    /// Whether whoever waits for the answer can be asked something meanwhile.
+    asked: bool,
     replies: mpsc::UnboundedSender<Reply>,
+}
+
+/// Something the provider asked the person while it worked.
+struct Question {
+    /// The id of the request that asks it, which is the provider's.
+    id: i64,
+    text: String,
+    secret: bool,
+    /// Where the answer goes, with that id.
+    answer: mpsc::UnboundedSender<(i64, Result<String, String>)>,
 }
 
 enum Reply {
     /// Text the provider said while it worked.
     Text(String),
+    Question(Question),
     /// The answer, after which nothing else comes.
     Done(Result<Box<RawValue>, ProviderError>),
 }
@@ -102,12 +115,14 @@ impl Connection {
     }
 
     /// Sends a request and waits for its answer. `on_text` is told what the
-    /// provider says meanwhile. Dropping the future cancels the request.
+    /// provider says meanwhile, and what it asks goes to `dialog`; without
+    /// one it is declined. Dropping the future cancels the request.
     pub async fn call<P, T>(
         &self,
         method: &'static str,
         params: &P,
         on_text: &mut OnText<'_>,
+        dialog: Option<Arc<dyn Dialog>>,
     ) -> Result<T, ProviderError>
     where
         P: Serialize,
@@ -121,8 +136,13 @@ impl Connection {
         let call = Call {
             method,
             params,
+            asked: dialog.is_some(),
             replies,
         };
+
+        // A question takes as long as the person does, and the request can
+        // go on or end meanwhile. The questions left then are taken back.
+        let mut asking = JoinSet::new();
 
         if self.calls.send(call).is_err() {
             return Err(gone());
@@ -131,6 +151,15 @@ impl Connection {
         loop {
             match answers.recv().await {
                 Some(Reply::Text(text)) => on_text(&text),
+
+                Some(Reply::Question(question)) => {
+                    if let Some(dialog) = dialog.clone() {
+                        asking.spawn(async move {
+                            let answer = dialog.ask(&question.text, question.secret).await;
+                            let _ = question.answer.send((question.id, answer));
+                        });
+                    }
+                }
 
                 Some(Reply::Done(result)) => {
                     return serde_json::from_str(result?.get()).map_err(|error| {
@@ -181,6 +210,7 @@ where
             .answer(Call {
                 method: wire::INITIALIZE,
                 params,
+                asked: false,
                 replies,
             })
             .await;
@@ -188,7 +218,7 @@ where
         let answer = loop {
             match answers.try_recv() {
                 Ok(Reply::Done(result)) => break result?,
-                Ok(Reply::Text(_)) => {}
+                Ok(Reply::Text(_) | Reply::Question(_)) => {}
                 Err(_) => return Err(gone()),
             }
         };
@@ -287,6 +317,10 @@ where
         // Set once nobody waits for the answer: by when it has to come.
         let mut deadline = None;
 
+        // The questions without an answer yet, and where their answers come.
+        let mut open: Vec<i64> = Vec::new();
+        let (answer, mut answers) = mpsc::unbounded_channel();
+
         loop {
             tokio::select! {
                 // The provider is asked to stop, and still has to answer, so
@@ -296,10 +330,21 @@ where
                         let _ = self.write(&cancel).await;
                     }
 
+                    for question in open.drain(..) {
+                        self.reply(question, Err("cancelled".to_string())).await;
+                    }
+
                     deadline = Some(Instant::now() + GRACE);
                 }
 
                 _ = expired(deadline) => return ControlFlow::Break(()),
+
+                Some((question, said)) = answers.recv() => {
+                    if let Some(index) = open.iter().position(|id| *id == question) {
+                        open.swap_remove(index);
+                        self.reply(question, said).await;
+                    }
+                }
 
                 line = self.lines.next_line() => {
                     let Ok(Some(line)) = line else {
@@ -321,10 +366,30 @@ where
                             }
                         }
 
-                        // A question is for a person, whom this layer does
-                        // not reach yet. It is declined, so the provider is
-                        // not left waiting.
-                        Some(wire::ASK) => self.decline(message.id).await,
+                        Some(wire::ASK) => {
+                            let Some(request) = message.id else {
+                                continue;
+                            };
+
+                            let asked = message
+                                .params::<wire::Ask>()
+                                .filter(|ask| call.asked && deadline.is_none() && ask.id == id);
+
+                            let Some(ask) = asked else {
+                                self.decline(request).await;
+
+                                continue;
+                            };
+
+                            open.push(request);
+
+                            let _ = call.replies.send(Reply::Question(Question {
+                                id: request,
+                                text: ask.text,
+                                secret: ask.secret,
+                                answer: answer.clone(),
+                            }));
+                        }
 
                         Some(_) => {}
 
@@ -341,11 +406,22 @@ where
         }
     }
 
-    async fn decline(&mut self, request: Option<i64>) {
-        let Some(request) = request else {
-            return;
+    /// Answers a question of the provider with what the person typed, or
+    /// with why there is no answer.
+    async fn reply(&mut self, request: i64, said: Result<String, String>) {
+        let line = match &said {
+            Ok(text) => jsonrpc::result(request, &wire::Answered { text }),
+            Err(why) => jsonrpc::failure(request, jsonrpc::INTERNAL, why),
         };
 
+        if let Ok(line) = line {
+            let _ = self.write(&line).await;
+        }
+    }
+
+    /// Answers a question nobody can be asked, so the provider is not left
+    /// waiting.
+    async fn decline(&mut self, request: i64) {
         let refusal = jsonrpc::failure(
             request,
             jsonrpc::INVALID_PARAMS,
@@ -491,6 +567,7 @@ mod tests {
                     wire::COMPLETE,
                     &json!({"model": "any"}),
                     &mut |text: &str| told.push(text.to_string()),
+                    None,
                 )
                 .await;
 
@@ -664,8 +741,123 @@ mod tests {
         assert!(matches!(served.await.unwrap(), Ending::Lost));
     }
 
+    /// A person who types `4711` to a question, and never answers one that
+    /// is about nothing.
+    #[derive(Default)]
+    struct Typed {
+        told: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Dialog for Typed {
+        fn say(&self, text: &str) {
+            self.told.lock().unwrap().push(text.to_string());
+        }
+
+        async fn ask(&self, question: &str, secret: bool) -> Result<String, String> {
+            self.say(&format!("{question} {secret}"));
+
+            match question {
+                "" => std::future::pending().await,
+                "Sure?" => Err("they declined".to_string()),
+                _ => Ok("4711".to_string()),
+            }
+        }
+    }
+
+    fn talking(connection: &Arc<Connection>, dialog: Arc<Typed>) -> Asking {
+        let connection = connection.clone();
+
+        tokio::spawn(async move {
+            let says = dialog.clone();
+
+            let answer = connection
+                .call(
+                    wire::INVOKE,
+                    &json!({"name": "login"}),
+                    &mut |text: &str| says.say(text),
+                    Some(dialog),
+                )
+                .await;
+
+            (answer, Vec::new())
+        })
+    }
+
+    fn ask(id: i64, of: i64, text: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "ask",
+            "params": {"id": of, "text": text, "secret": id == 7}})
+    }
+
     #[tokio::test]
-    async fn a_question_is_declined() {
+    async fn what_a_function_asks_is_answered_while_it_works() {
+        let (connection, _served, mut peer) = open().await;
+        let dialog = Arc::new(Typed::default());
+        let talking = talking(&connection, dialog.clone());
+
+        peer.read().await;
+        peer.send(
+            json!({"jsonrpc": "2.0", "method": "delta", "params": {"id": 2, "text": "Go there"}}),
+        )
+        .await;
+        peer.send(ask(7, 2, "Code?")).await;
+
+        assert_eq!(
+            peer.read().await,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"text": "4711"}})
+        );
+
+        peer.send(ask(8, 2, "Sure?")).await;
+
+        assert_eq!(
+            peer.read().await,
+            json!({"jsonrpc": "2.0", "id": 8, "error": {"code": -32603, "message": "they declined"}})
+        );
+
+        // A question of another request belongs to nobody.
+        peer.send(ask(9, 1, "Code?")).await;
+
+        assert_eq!(peer.read().await["error"]["code"], jsonrpc::INVALID_PARAMS);
+
+        // A function that ends does not wait for what it asked.
+        peer.send(ask(10, 2, "")).await;
+        peer.send(json!({"jsonrpc": "2.0", "id": 2, "result": {"signed": "in"}}))
+            .await;
+
+        assert_eq!(talking.await.unwrap().0, Ok(json!({"signed": "in"})));
+        assert_eq!(
+            dialog.told.lock().unwrap()[..3],
+            ["Go there", "Code? true", "Sure? false"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_function_that_is_given_up_has_its_question_answered() {
+        let (connection, _served, mut peer) = open().await;
+        let dialog = Arc::new(Typed::default());
+        let talking = talking(&connection, dialog.clone());
+
+        peer.read().await;
+        peer.send(ask(7, 2, "")).await;
+
+        while dialog.told.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        talking.abort();
+
+        assert_eq!(
+            peer.read().await,
+            json!({"jsonrpc": "2.0", "method": "cancel", "params": {"id": 2}})
+        );
+        assert_eq!(
+            peer.read().await,
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32603, "message": "cancelled"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_is_declined_when_nobody_can_be_asked() {
         let (connection, _served, mut peer) = open().await;
         let asking = asking(&connection);
 

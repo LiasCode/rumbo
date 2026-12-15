@@ -84,7 +84,6 @@ you, without asking and without a sandbox.
   `request`, and the rest. The file is edited by hand, or from a front end.
 - Extensions, skills, the `computer` tool, and your instructions.
 - Summarizing a conversation that got long: `compact_at` is not read.
-- The functions of a provider, such as signing in.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

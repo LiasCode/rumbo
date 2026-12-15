@@ -20,8 +20,7 @@ do yet all that this document says of the host. Of the front ends of its own
 rumbo has `plain`, which a start uses when no other is chosen, and not
 `tui`; `plain` is part of the program, so there is no `rumbo attach`. The
 host does not say what its processes use, so `processes` is not found.
-`invoke` calls only the host's own functions, and not a provider's, and the
-host asks nothing with `ask`. It has no ambient context, no tool of its says
+It starts no extensions, so an `invoke` of one is an error. It has no ambient context, no tool of its says
 what it is doing, and it does not summarize a conversation, so it sends no
 `context` and no `tool_progress` events, though a history tells the context
 and the summaries a session already holds. The files given with a `steer`

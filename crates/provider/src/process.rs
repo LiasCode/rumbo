@@ -4,12 +4,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rumbo_core::OnText;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use crate::connection::{Connection, Ending, GRACE};
-use crate::provider::{CompleteParams, Completion, Provider, ProviderError};
+use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
 use crate::wire::{self, Description, Listing, WireBlock, WireMessage};
 
 /// Is told what a provider writes to its stderr, a line at a time: its
@@ -119,12 +120,35 @@ impl Process {
     /// values of something. Nobody is there to talk with it: what it says is
     /// dropped, and what it asks is declined.
     pub async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
+        let invoke = wire::Invoke { name, params: None };
+
         let listed: wire::Listed = self
             .connection
-            .call(wire::INVOKE, &wire::Invoke { name }, &mut |_: &str| {})
+            .call(wire::INVOKE, &invoke, &mut |_: &str| {}, None)
             .await?;
 
         Ok(listed.values)
+    }
+
+    /// Calls the function `name` of the provider with `params`, and returns
+    /// what it answers, unread. It talks with the person through `dialog`,
+    /// and takes as long as they do. Dropping the future gives it up.
+    pub async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError> {
+        let invoke = wire::Invoke { name, params };
+
+        self.connection
+            .call(
+                wire::INVOKE,
+                &invoke,
+                &mut |text: &str| dialog.say(text),
+                Some(dialog.clone()),
+            )
+            .await
     }
 
     /// The system's id of the process.
@@ -164,7 +188,7 @@ impl Provider for Process {
 
         let completed: wire::Completed = self
             .connection
-            .call(wire::COMPLETE, &request, on_text)
+            .call(wire::COMPLETE, &request, on_text, None)
             .await?;
 
         Ok(Completion {

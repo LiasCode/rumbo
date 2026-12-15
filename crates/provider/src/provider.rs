@@ -43,6 +43,20 @@ pub enum ProviderError {
     Failed(String),
 }
 
+/// How a function of a provider talks with the person while it works, as a
+/// login does that says where to sign in and asks for the code it gets back.
+#[async_trait]
+pub trait Dialog: Send + Sync {
+    /// Shows the person something the function says.
+    fn say(&self, text: &str);
+
+    /// Asks the person, and waits for what they type, or for why there is no
+    /// answer: they declined, or nobody is there. With `secret` the answer,
+    /// such as a password, is not shown while it is typed, and is recorded
+    /// nowhere. Dropping the future takes the question back.
+    async fn ask(&self, question: &str, secret: bool) -> Result<String, String>;
+}
+
 /// What turns a conversation into the model's next message. It is the only
 /// way the host reaches a model.
 #[async_trait]

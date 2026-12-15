@@ -11,9 +11,10 @@ use rumbo_core::{
 };
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
-    Past, Run, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, Status, Work,
+    Invocation, Owner, Past, Run, RunParams, SOURCE_HOST, SOURCE_PROVIDER, State, Status, Work,
 };
-use rumbo_provider::{Listener, ProviderError, Report, Usage};
+use rumbo_provider::{Dialog, Listener, ProviderError, Report, Usage};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::sync::Notify;
@@ -153,6 +154,26 @@ impl Host for Scripted {
 
             _ => Err(format!("the host has no function {name}")),
         }
+    }
+
+    /// A login that says where to go and asks for the code, and any other
+    /// function answers with whose it is and what it was given.
+    async fn invoke(
+        &self,
+        call: Invocation,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, String> {
+        let answer = match call.name.as_str() {
+            "login" => {
+                dialog.say("go to https://example");
+
+                json!({"code": dialog.ask("Code?", true).await?})
+            }
+
+            _ => json!({"owner": format!("{:?}", call.owner), "given": call.params}),
+        };
+
+        Ok(to_raw_value(&answer).unwrap())
     }
 
     fn slow(&self, name: &str) -> bool {
@@ -650,14 +671,6 @@ async fn a_function_of_the_host_is_called_by_name() {
         session.front.read().await["error"]["message"],
         "invoke needs the name of a function"
     );
-
-    // A provider's functions are not reached yet.
-    session
-        .front
-        .send(invoke(4, json!({"name": "models"})))
-        .await;
-
-    assert_eq!(session.front.read().await["error"]["code"], -32602);
 }
 
 #[tokio::test]
@@ -681,6 +694,102 @@ async fn a_slow_function_does_not_hold_up_what_comes_after_it() {
 
     assert_eq!(given_up["id"], 1);
     assert_eq!(given_up["error"]["message"], "cancelled before it finished");
+}
+
+#[tokio::test]
+async fn a_function_of_a_provider_talks_with_the_person_while_it_works() {
+    let mut session = serve(ends_with(Ok(()))).await;
+
+    let login = |id: i64| json!({"id": id, "method": "invoke", "params": {"name": "login"}});
+
+    session.front.send(login(4)).await;
+
+    assert_eq!(
+        session.front.read().await["params"],
+        json!({"type": "text", "invoke": 4, "text": "go to https://example"})
+    );
+
+    let asked = session.front.read().await;
+
+    assert_eq!(asked["method"], "ask");
+    assert_eq!(
+        asked["params"],
+        json!({"invoke": 4, "text": "Code?", "secret": true})
+    );
+
+    // An answer to nothing the host asked is dropped, and the question
+    // holds up nothing that comes after it.
+    session
+        .front
+        .send(json!({"id": 99, "result": {"text": "lost"}}))
+        .await;
+    session
+        .front
+        .send(json!({"id": 5, "method": "invoke", "params": {
+            "target": "extension", "extension": "notes", "name": "forget", "params": {"n": 1.0}}}))
+        .await;
+
+    assert_eq!(
+        session.front.read().await["result"],
+        json!({"owner": format!("{:?}", Owner::Extension("notes".to_string())), "given": {"n": 1.0}})
+    );
+
+    session
+        .front
+        .send(json!({"id": asked["id"], "result": {"text": "4711"}}))
+        .await;
+
+    let answer = session.front.read().await;
+
+    assert_eq!(answer["id"], 4);
+    assert_eq!(answer["result"], json!({"code": "4711"}));
+
+    // A person who declines, and one who gives the whole function up.
+    session.front.send(login(6)).await;
+    session.front.read().await;
+
+    let second = session.front.read().await;
+
+    assert_ne!(second["id"], asked["id"]);
+
+    session
+        .front
+        .send(json!({"id": second["id"], "error": {"code": 1, "message": "not now"}}))
+        .await;
+
+    assert_eq!(
+        session.front.read().await["error"]["message"],
+        json!("not now")
+    );
+
+    session.front.send(login(7)).await;
+    session.front.read().await;
+    session.front.read().await;
+    session
+        .front
+        .send(json!({"method": "cancel", "params": {"invoke": 7}}))
+        .await;
+
+    let given_up = session.front.read().await;
+
+    assert_eq!(given_up["id"], 7);
+    assert_eq!(given_up["error"]["message"], "cancelled before it finished");
+
+    // Whose function it is has to be known.
+    for target in [
+        json!({"target": "extension"}),
+        json!({"target": "somebody"}),
+    ] {
+        let mut params = target;
+
+        params["name"] = json!("login");
+        session
+            .front
+            .send(json!({"id": 8, "method": "invoke", "params": params}))
+            .await;
+
+        assert_eq!(session.front.read().await["error"]["code"], -32602);
+    }
 }
 
 #[tokio::test]

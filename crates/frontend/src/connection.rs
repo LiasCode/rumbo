@@ -10,9 +10,14 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use crate::host::{Finished, Host};
+use crate::dialog::{Questions, Talk};
+use crate::host::{Finished, Host, Invocation, Owner};
 use crate::run::Run;
 use crate::wire::{self, Attached, VERSION};
+
+/// The id of the request that opens the connection. The questions the host
+/// asks have the ids after it.
+const HELLO: i64 = 1;
 
 /// Why a connection with a front end could not be opened, or ended badly.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +47,8 @@ pub struct Connection {
 /// What the connection and the work it starts both reach.
 struct Shared {
     outbox: Outbox,
+    /// What the person was asked and has not answered yet.
+    questions: Arc<Questions>,
     /// The run in progress. A host is one session, which has one run at a
     /// time.
     running: Mutex<Option<Arc<Run>>>,
@@ -104,12 +111,14 @@ impl Connection {
 
         tokio::spawn(write(writer, written));
 
+        let outbox = Outbox { lines };
         let reader: Box<dyn AsyncRead + Send + Unpin> = Box::new(reader);
 
         let mut connection = Self {
             lines: BufReader::new(reader).lines(),
             shared: Arc::new(Shared {
-                outbox: Outbox { lines },
+                questions: Arc::new(Questions::new(outbox.clone(), HELLO)),
+                outbox,
                 running: Mutex::new(None),
                 calls: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
@@ -188,8 +197,6 @@ impl Connection {
 
     /// Performs the handshake that opens the connection.
     async fn greet(&mut self, attached: &Attached) -> Result<(), FrontendError> {
-        const ID: i64 = 1;
-
         let hello = wire::Initialize {
             protocol: VERSION,
             attached,
@@ -197,7 +204,7 @@ impl Connection {
 
         self.shared
             .outbox
-            .line(jsonrpc::request(ID, wire::INITIALIZE, &hello));
+            .line(jsonrpc::request(HELLO, wire::INITIALIZE, &hello));
 
         let answer = loop {
             let Some(line) = self.lines.next_line().await? else {
@@ -205,7 +212,7 @@ impl Connection {
             };
 
             match Incoming::parse(&line) {
-                Some(message) if message.method.is_none() && message.id == Some(ID) => {
+                Some(message) if message.method.is_none() && message.id == Some(HELLO) => {
                     break message;
                 }
                 _ => {}
@@ -245,9 +252,7 @@ impl Shared {
         let missing = |text: &str| self.refuse(message.id, jsonrpc::METHOD_NOT_FOUND, text);
 
         match message.method.as_deref() {
-            // The host asks nothing after it says hello, so an answer is to
-            // nothing.
-            None => {}
+            None => self.questions.answered(message),
 
             Some(wire::RUN) => self.start(&message, host, active),
             Some(wire::STEER) => self.steer(&message),
@@ -412,8 +417,9 @@ impl Shared {
         });
     }
 
-    /// Calls a function of the host, which is answered before the next
-    /// message is read unless it is one that can take long.
+    /// Calls a function. One of the host is answered before the next message
+    /// is read, unless it is one that can take long. Any other talks with the
+    /// person and takes as long as they do, so it never holds up the rest.
     async fn invoke(
         self: &Arc<Self>,
         message: &Incoming,
@@ -437,21 +443,59 @@ impl Shared {
             return;
         };
 
-        if params.target != wire::TARGET_HOST {
-            self.refuse(
-                message.id,
-                jsonrpc::INVALID_PARAMS,
-                "this host calls only its own functions; name them with the host target",
-            );
+        let owner = match params.target.as_str() {
+            wire::TARGET_HOST => None,
+            "" | wire::TARGET_PROVIDER => Some(Owner::Provider),
+
+            wire::TARGET_EXTENSION if !params.extension.is_empty() => {
+                Some(Owner::Extension(params.extension))
+            }
+
+            wire::TARGET_EXTENSION => {
+                self.refuse(
+                    message.id,
+                    jsonrpc::INVALID_PARAMS,
+                    "invoke needs the name of the extension whose function it calls",
+                );
+
+                return;
+            }
+
+            other => {
+                let why =
+                    format!("there is no target {other:?}: it is provider, host, or extension");
+
+                self.refuse(message.id, jsonrpc::INVALID_PARAMS, &why);
+
+                return;
+            }
+        };
+
+        if let Some(owner) = owner {
+            let host = host.clone();
+
+            let call = Invocation {
+                owner,
+                name: params.name,
+                params: params.params,
+            };
+
+            let dialog = Arc::new(Talk::new(self.outbox.clone(), self.questions.clone(), id));
+
+            self.later(id, active, async move { host.invoke(call, dialog).await });
 
             return;
         }
+
+        let given = params
+            .params
+            .and_then(|given| serde_json::from_str(given.get()).ok());
 
         if host.slow(&params.name) {
             let host = host.clone();
 
             self.later(id, active, async move {
-                host.function(&params.name, params.params).await
+                host.function(&params.name, given).await
             });
 
             return;
@@ -459,7 +503,7 @@ impl Shared {
 
         let answer = tokio::select! {
             _ = self.quit.cancelled() => return,
-            answer = host.function(&params.name, params.params) => answer,
+            answer = host.function(&params.name, given) => answer,
         };
 
         self.told(Some(id), answer);
@@ -559,7 +603,7 @@ impl Outbox {
         self.line(jsonrpc::notification(wire::EVENT, event));
     }
 
-    fn line(&self, line: serde_json::Result<String>) {
+    pub fn line(&self, line: serde_json::Result<String>) {
         if let Ok(line) = line {
             let _ = self.lines.send(Out::Line(line));
         }

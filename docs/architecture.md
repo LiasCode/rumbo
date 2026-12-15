@@ -73,7 +73,9 @@ process, and as many of them as the requests that run at once need. A
 process answers one request at a time; any of them can answer any request,
 since every request carries the whole conversation, so one that died is
 replaced by the next request. What a provider writes to its stderr is its
-diagnostics, which are passed on for the person.
+diagnostics, which are passed on for the person. A provider can be asked for
+functions of its own, too, such as signing in, and one of them can talk with
+the person while it works, through a `Dialog` whoever called it gives.
 
 **The loop's model** (`model.rs`). A provider with what was chosen for it,
 the model, the options, and the limit on an answer, is what the loop asks
@@ -100,6 +102,10 @@ but for what takes long, a run or what a provider has to be asked for, which
 is left working while the next request is read. A host has one run at a time.
 When the front end closes the connection, the run in progress is cancelled
 and waited for, and the host's work for that front end is over.
+
+**Dialog** (`dialog.rs`). What a function of a provider says to the person
+and asks them while it works, as a sign-in does. The host carries both
+without reading them, and records neither the questions nor the answers.
 
 **Run** (`run.rs`). One run a front end asked for, while it works. It is
 what the loop reports to and hears from: the loop's `Observer` and its

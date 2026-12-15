@@ -10,6 +10,7 @@
 //! The protocol is specified in `docs/frontend-protocol.md`.
 
 mod connection;
+mod dialog;
 mod host;
 mod os;
 mod process;
@@ -17,7 +18,7 @@ mod run;
 mod wire;
 
 pub use connection::{Connection, FrontendError, Handle};
-pub use host::{Finished, Host, Work};
+pub use host::{Finished, Host, Invocation, Owner, Work};
 pub use process::{Ends, Process, start};
 pub use run::Run;
 pub use wire::{

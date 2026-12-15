@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use rumbo_provider::{Description, Listing, Pool, Provider, ProviderError};
+use rumbo_provider::{Description, Dialog, Listing, Pool, Provider, ProviderError};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// The provider of a harness: what answers its requests, and says what can
 /// be chosen and asked of it. One nothing holds any more stops by itself.
@@ -17,6 +20,16 @@ pub trait Source: Provider {
     /// Calls the function `name` of the provider, which lists the values of
     /// something that can be chosen.
     async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError>;
+
+    /// Calls the function `name` of the provider, whatever it does, and
+    /// returns what it answers, unread. It talks with the person through
+    /// `dialog` while it works. Dropping the future gives it up.
+    async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError>;
 
     /// Stops the provider, when the harness is done with it.
     async fn close(&self);
@@ -36,6 +49,15 @@ impl Source for Pool {
 
     async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
         Pool::list(self, name).await
+    }
+
+    async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError> {
+        Pool::invoke(self, name, params, dialog).await
     }
 
     async fn close(&self) {

@@ -141,6 +141,24 @@ pub struct Listing {
 #[derive(Serialize)]
 pub(crate) struct Invoke<'a> {
     pub name: &'a str,
+    /// The arguments, as whoever calls the function wrote them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<&'a RawValue>,
+}
+
+/// A question for the person, from the function of the `invoke` `id`.
+#[derive(Deserialize)]
+pub(crate) struct Ask {
+    pub id: i64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Answered<'a> {
+    pub text: &'a str,
 }
 
 #[derive(Serialize)]

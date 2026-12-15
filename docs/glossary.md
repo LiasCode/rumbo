@@ -25,6 +25,14 @@ message. The host starts it as a process and speaks the Agent Provider
 Protocol with it. It is the only part that knows a model API, and the one
 that keeps the credentials for it.
 
+**Function of a provider.** Something a provider can be asked besides a
+message, such as listing its models or signing in. It describes its
+functions, and the host passes a call and its answer on without reading
+them.
+
+**Dialog.** How a function of a provider talks with the person while it
+works: what it says, and what it asks.
+
 **Pool.** The processes of one provider, started as the requests that run
 at once need them.
 

@@ -8,11 +8,12 @@ use rumbo_core::tools::Tools;
 use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT, Tool};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
-    Run, RunParams, SOURCE_PROVIDER, State, Work,
+    Invocation, Owner, Run, RunParams, SOURCE_PROVIDER, State, Work,
 };
-use rumbo_provider::{Diagnostics, ProviderModel, RETRY_WAITS};
+use rumbo_provider::{Diagnostics, Dialog, ProviderModel, RETRY_WAITS};
 use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, System, history};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::configuration::Configuration;
@@ -514,6 +515,25 @@ impl Host for Harness {
 
     async fn function(&self, name: &str, params: Option<Value>) -> Result<HostResult, String> {
         self.call(name, params).await
+    }
+
+    async fn invoke(
+        &self,
+        call: Invocation,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, String> {
+        if let Owner::Extension(name) = call.owner {
+            return Err(format!(
+                "there is no extension {name}: this rumbo does not start extensions yet"
+            ));
+        }
+
+        let (_, source) = self.source(None)?;
+
+        source
+            .invoke(&call.name, call.params.as_deref(), dialog)
+            .await
+            .map_err(words)
     }
 
     fn slow(&self, name: &str) -> bool {

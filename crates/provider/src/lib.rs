@@ -17,5 +17,5 @@ mod wire;
 pub use model::{Listener, ProviderModel, RETRY_WAITS, Report};
 pub use pool::Pool;
 pub use process::{Diagnostics, Process};
-pub use provider::{CompleteParams, Completion, Provider, ProviderError};
+pub use provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
 pub use wire::{Choice, Description, Function, Listing, Usage, VERSION, WireMessage};

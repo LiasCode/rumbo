@@ -15,11 +15,12 @@ use async_trait::async_trait;
 use rumbo_core::tools::Tools;
 use rumbo_core::{Conversation, Loop, SYSTEM_PROMPT, Tool, said};
 use rumbo_frontend::{
-    Attached, Connection, Described, Finished, Handle, Host, HostResult, Run, RunParams,
-    SOURCE_PROVIDER, State, Work,
+    Attached, Connection, Described, Finished, Handle, Host, HostResult, Invocation, Owner, Run,
+    RunParams, SOURCE_PROVIDER, State, Work,
 };
-use rumbo_provider::{Function, Pool, ProviderModel, RETRY_WAITS};
+use rumbo_provider::{Dialog, Function, Pool, ProviderModel, RETRY_WAITS};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 
 /// What this host does for its front end. It keeps the conversation while
@@ -105,6 +106,22 @@ impl Host for Example {
             options: None,
             offers: self.provider.description().unwrap_or_default(),
         })
+    }
+
+    /// What the provider's function says and asks goes to the front end.
+    async fn invoke(
+        &self,
+        call: Invocation,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, String> {
+        if call.owner != Owner::Provider {
+            return Err("this host has no extensions".to_string());
+        }
+
+        self.provider
+            .invoke(&call.name, call.params.as_deref(), dialog)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn function(&self, name: &str, _params: Option<Value>) -> Result<HostResult, String> {

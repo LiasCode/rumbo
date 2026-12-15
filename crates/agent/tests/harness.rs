@@ -11,10 +11,11 @@ use rumbo_agent::{
 };
 use rumbo_core::{Block, CancellationToken, OnText, Stop};
 use rumbo_provider::{
-    Choice, CompleteParams, Completion, Description, Diagnostics, Function, Listing, Provider,
-    ProviderError, Usage,
+    Choice, CompleteParams, Completion, Description, Diagnostics, Dialog, Function, Listing,
+    Provider, ProviderError, Usage,
 };
 use rumbo_session::{SessionError, Store};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::sync::Notify;
@@ -118,6 +119,26 @@ impl Source for Canned {
             .to_vec())
     }
 
+    async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError> {
+        if name != "login" {
+            return Err(ProviderError::Failed(format!("no function {name}")));
+        }
+
+        dialog.say("go there");
+
+        let code = dialog
+            .ask("Code?", true)
+            .await
+            .map_err(ProviderError::Failed)?;
+
+        Ok(to_raw_value(&json!({"code": code, "given": params})).unwrap())
+    }
+
     async fn close(&self) {}
 }
 
@@ -181,6 +202,15 @@ impl Source for Configured {
 
     async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
         self.provider.list(name).await
+    }
+
+    async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError> {
+        self.provider.invoke(name, params, dialog).await
     }
 
     async fn close(&self) {}
@@ -1462,6 +1492,53 @@ async fn a_provider_is_registered_once_it_starts_and_removed_once_it_is_not_in_u
         .unwrap();
 
     assert_eq!(removed["text"], "removed other");
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn the_functions_of_the_provider_are_called_and_talk_with_the_person() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    front
+        .send(json!({"id": 3, "method": "invoke", "params": {"name": "login", "params": {"how": "code"}}}))
+        .await;
+
+    assert_eq!(
+        front.next().await.unwrap()["params"],
+        json!({"type": "text", "invoke": 3, "text": "go there"})
+    );
+
+    let asked = front.next().await.unwrap();
+
+    assert_eq!(
+        asked["params"],
+        json!({"invoke": 3, "text": "Code?", "secret": true})
+    );
+
+    front
+        .send(json!({"id": asked["id"], "result": {"text": "4711"}}))
+        .await;
+
+    let (answer, _) = front.until(3).await;
+
+    assert_eq!(
+        answer["result"],
+        json!({"code": "4711", "given": {"how": "code"}})
+    );
+
+    let (answer, _) = front.ask(4, "invoke", json!({"name": "dance"})).await;
+
+    assert_eq!(answer["error"]["message"], "no function dance");
+
+    let params = json!({"target": "extension", "extension": "notes", "name": "forget"});
+    let (answer, _) = front.ask(5, "invoke", params).await;
+
+    assert_eq!(
+        answer["error"]["message"],
+        "there is no extension notes: this rumbo does not start extensions yet"
+    );
 
     front.close().await;
 }

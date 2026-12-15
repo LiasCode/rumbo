@@ -1,11 +1,12 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use rumbo_core::OnText;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::process::{Diagnostics, Process};
-use crate::provider::{CompleteParams, Completion, Provider, ProviderError};
+use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
 use crate::wire::{Description, Listing};
 
 /// A provider made of provider processes, started as requests need them. A
@@ -74,6 +75,20 @@ impl Pool {
         let lease = self.take().await?;
 
         lease.process().list(name).await
+    }
+
+    /// Calls a function of the provider, as [`Process::invoke`] does. One
+    /// that takes as long as a person does holds up nothing else: what is
+    /// asked meanwhile is asked of another process.
+    pub async fn invoke(
+        &self,
+        name: &str,
+        params: Option<&RawValue>,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, ProviderError> {
+        let lease = self.take().await?;
+
+        lease.process().invoke(name, params, dialog).await
     }
 
     /// Stops the idle processes now, and the busy ones when their request

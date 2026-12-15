@@ -3,7 +3,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use rumbo_provider::Dialog;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::run::Run;
 use crate::wire::{Described, History, HostResult, RunParams};
@@ -21,6 +23,25 @@ pub struct Finished {
     pub result: Result<(), String>,
 }
 
+/// A call of a function that is not the host's own, which the host passes on
+/// without reading it.
+#[derive(Debug, Clone)]
+pub struct Invocation {
+    pub owner: Owner,
+    pub name: String,
+    /// The arguments, as the front end wrote them.
+    pub params: Option<Box<RawValue>>,
+}
+
+/// Whose function is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The session's provider's.
+    Provider,
+    /// The extension's of this name.
+    Extension(String),
+}
+
 /// What the host does for a front end. A failure is words for the person.
 #[async_trait]
 pub trait Host: Send + Sync {
@@ -36,6 +57,16 @@ pub trait Host: Send + Sync {
     /// Calls a function of the host, one of those it said it has when the
     /// connection opened.
     async fn function(&self, name: &str, params: Option<Value>) -> Result<HostResult, String>;
+
+    /// Calls a function of the provider, or of an extension, and returns what
+    /// it answers, unread. It talks with the person through `dialog`, and
+    /// takes as long as they do: the future is dropped when the front end
+    /// gives it up.
+    async fn invoke(
+        &self,
+        call: Invocation,
+        dialog: Arc<dyn Dialog>,
+    ) -> Result<Box<RawValue>, String>;
 
     /// Whether the function `name` of the host can take long, as one that
     /// asks a provider does. It is then answered in the background, where a
