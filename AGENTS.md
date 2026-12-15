@@ -7,6 +7,9 @@ hold the design and the rules a change must not break:
 - [docs/architecture.md](docs/architecture.md): the layers, the parts of
   each, and "Rules the design depends on". Read it first.
 - [docs/glossary.md](docs/glossary.md): the terms.
+- [docs/protocol.md](docs/protocol.md): the Agent Provider Protocol.
+- [docs/frontend-protocol.md](docs/frontend-protocol.md): the Agent Frontend
+  Protocol.
 
 ## Commands
 
