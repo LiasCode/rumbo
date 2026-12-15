@@ -206,11 +206,7 @@ async fn a_pool_replaces_a_process_that_died() {
         // The request that finds the process just dead fails for a passing
         // reason, which is what makes sending it again right.
         for _ in 0..50 {
-            if answered
-                != Err(ProviderError::Transient(
-                    "the provider process exited".to_string(),
-                ))
-            {
+            if !matches!(answered, Err(ProviderError::Transient(_))) {
                 break;
             }
 
