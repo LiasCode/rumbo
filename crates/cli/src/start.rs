@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::home::Home;
 use crate::options;
-use crate::programs::{self, Program};
+use crate::programs::{self, Frontend, PLAIN, Program};
 
 /// What a start of rumbo uses, worked out from the command line, what the
 /// user chose, and the session it continues. What is wrong with any of
@@ -20,9 +20,9 @@ pub struct Start {
     pub settings: Settings,
     /// The program of the session's provider.
     pub provider: Program,
-    /// The front end rumbo starts, when it is not the front end that
-    /// started rumbo.
-    pub frontend: Option<Program>,
+    /// The front end rumbo is the host of, when it is not the front end
+    /// that started rumbo.
+    pub frontend: Option<Frontend>,
 }
 
 /// Works out a start. `attached` says a front end started rumbo, so rumbo
@@ -61,13 +61,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         (true, _, _) => None,
         (false, Some(name), _) => Some(programs::frontend(&config, &home, &name)?),
         (false, None, Some(name)) => Some(programs::frontend(&config, &home, &name.0)?),
-
-        (false, None, None) => {
-            return Err(Error::said(format!(
-                "no front end chosen: pass -f, or set system.frontend in {file}; \
-                 this version has none of its own yet"
-            )));
-        }
+        (false, None, None) => Some(programs::frontend(&config, &home, PLAIN)?),
     };
 
     // A new session starts with the default provider, and one that is
@@ -151,9 +145,11 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         max_turns: config.system.max_turns()?,
         objective: Some(flags.objective).filter(|objective| !objective.is_empty()),
         resume: flags.resume,
-        frontend: frontend
-            .as_ref()
-            .and_then(|frontend| frontend.config.clone()),
+        frontend: match &frontend {
+            Some(Frontend::Plain { config }) => config.clone(),
+            Some(Frontend::Program(program)) => program.config.clone(),
+            None => None,
+        },
     };
 
     Ok(Start {

@@ -1,17 +1,20 @@
+use std::io::IsTerminal;
 use std::sync::Arc;
 
 use rumbo_core::CancellationToken;
+use rumbo_plain::Terminal;
 use rumbo_provider::Pool;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::args::Flags;
 use crate::error::Error;
-use crate::signals;
+use crate::programs::{Frontend, Program};
+use crate::signals::{self, Ended, Interrupts};
 use crate::start::{self, Start};
 
-/// Starts the front end chosen and is its host until it disconnects. It
-/// returns the exit code of rumbo, which is the front end's unless the
-/// system ended the host.
+/// Is the host of the front end chosen until it disconnects. It returns
+/// the exit code of rumbo, which is the front end's unless the system
+/// ended the host.
 pub async fn launch(flags: Flags) -> Result<i32, Error> {
     let mut start = start::resolve(flags, false).await?;
 
@@ -20,8 +23,21 @@ pub async fn launch(flags: Flags) -> Result<i32, Error> {
     };
 
     let stop = CancellationToken::new();
-    let watch = signals::watch(stop.clone())?;
+    let (ended, interrupts) = signals::watch(stop.clone())?;
 
+    match frontend {
+        Frontend::Plain { .. } => plain(start, stop, &ended, interrupts).await,
+        Frontend::Program(program) => attached(&program, start, stop, &ended).await,
+    }
+}
+
+/// Starts a front end that is a program of its own, and is its host.
+async fn attached(
+    frontend: &Program,
+    start: Start,
+    stop: CancellationToken,
+    ended: &Ended,
+) -> Result<i32, Error> {
     let (process, ends) = rumbo_frontend::start(&frontend.command).map_err(|error| {
         let program = frontend.command.first().map_or("", String::as_str);
 
@@ -30,7 +46,7 @@ pub async fn launch(flags: Flags) -> Result<i32, Error> {
 
     let served = serve_on(ends.reader, ends.writer, start, stop).await;
 
-    match (served, watch.code()) {
+    match (served, ended.code()) {
         // The connection is closed, and the front end ends by itself,
         // leaving the terminal as it found it.
         (_, Some(code)) => {
@@ -51,17 +67,62 @@ pub async fn launch(flags: Flags) -> Result<i32, Error> {
     }
 }
 
+/// How much of what one end of the protocol wrote waits for the other to
+/// read it, when both ends are in this program.
+const BETWEEN: usize = 1 << 16;
+
+/// Is the host of the front end rumbo comes with. It is part of this
+/// program, and still a front end like any other: the two speak the
+/// protocol, over a stream that never leaves the process.
+async fn plain(
+    start: Start,
+    stop: CancellationToken,
+    ended: &Ended,
+    interrupts: Interrupts,
+) -> Result<i32, Error> {
+    let (hosts, front_end) = tokio::io::duplex(BETWEEN);
+    let (host_reads, host_writes) = tokio::io::split(hosts);
+    let (reads, writes) = tokio::io::split(front_end);
+
+    let terminal = Terminal {
+        input: tokio::io::stdin(),
+        interactive: std::io::stdin().is_terminal(),
+        out: tokio::io::stdout(),
+        status: tokio::io::stderr(),
+        interrupts,
+    };
+
+    // Each ends when the other goes away, so both are waited for.
+    let (served, shown) = tokio::join!(
+        serve_on(host_reads, host_writes, start, stop),
+        rumbo_plain::run(reads, writes, terminal),
+    );
+
+    if let Some(code) = ended.code() {
+        return Ok(code);
+    }
+
+    match (served, shown) {
+        (Ok(()), Ok(code)) => Ok(code),
+
+        // A front end that only saw its host go away has nothing to add
+        // to why the host did.
+        (Err(error), Ok(_) | Err(rumbo_plain::Error::Closed)) => Err(error),
+        (_, Err(error)) => Err(Error::said(error.to_string())),
+    }
+}
+
 /// Is the host of the front end that started rumbo, such as an editor: the
 /// protocol is on stdin and stdout.
 pub async fn serve(flags: Flags) -> Result<i32, Error> {
     let start = start::resolve(flags, true).await?;
 
     let stop = CancellationToken::new();
-    let watch = signals::watch(stop.clone())?;
+    let (ended, _interrupts) = signals::watch(stop.clone())?;
 
     let served = serve_on(tokio::io::stdin(), tokio::io::stdout(), start, stop).await;
 
-    match watch.code() {
+    match ended.code() {
         Some(code) => Ok(code),
         None => served.map(|()| 0),
     }

@@ -35,9 +35,20 @@ any program that speaks the Agent Provider Protocol, for a front end, which
 is any program that speaks the Agent Frontend Protocol:
 
 ```sh
-rumbo [flags] [objective]   # start the front end chosen, and be its host
+rumbo [flags] [objective]   # work on it, in the front end chosen
 rumbo serve [flags]         # be the host of the front end that started rumbo
 rumbo help                  # the flags
+```
+
+It comes with one front end, `plain`, which a start uses when no other is
+chosen. It writes the model's answer to stdout and what happens meanwhile
+to stderr, so it fits a pipe or a script; at a terminal, with no objective,
+it asks for one after another:
+
+```sh
+rumbo "why does the build fail?"
+git diff | rumbo -m <model> > review.txt
+rumbo -c "and fix it"       # in the session of before
 ```
 
 What it starts is what you chose in `config.yaml`, in rumbo's directory:
@@ -48,7 +59,6 @@ the same ones. This rumbo only reads it:
 ```yaml
 system:
   default_provider: local
-  frontend: mine
 providers:
   local:
     command: [/path/to/provider]
@@ -56,7 +66,7 @@ providers:
     config:
       base_url: http://localhost:11434/v1
 frontends:
-  mine:
+  mine:                       # started with: rumbo -f mine
     command: [/path/to/frontend]
 ```
 
@@ -65,8 +75,9 @@ you, without asking and without a sandbox.
 
 ## What is not there yet
 
-- A front end and a provider of rumbo's own: both have to be registered,
-  or brought by a plugin already added.
+- A provider of rumbo's own, and its terminal UI: a provider has to be
+  registered, or brought by a plugin already added, and the front end it
+  comes with is `plain`.
 - The commands that show and change what is chosen, and the sessions:
   `sessions`, `config`, `system`, `provider`, `frontend`, `plugin`, `log`,
   `request`, and the rest. The file is edited by hand.

@@ -346,6 +346,7 @@ dependencies = [
  "rumbo-agent",
  "rumbo-core",
  "rumbo-frontend",
+ "rumbo-plain",
  "rumbo-provider",
  "rumbo-session",
  "serde",
@@ -394,6 +395,17 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rumbo-plain"
+version = "0.1.0"
+dependencies = [
+ "rumbo-jsonrpc",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

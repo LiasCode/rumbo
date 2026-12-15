@@ -76,6 +76,9 @@ worked.
 **Front end.** The program a person uses: it sends objectives and shows
 what the agent does. The host speaks the Agent Frontend Protocol with it.
 
+**plain.** The front end rumbo comes with, for pipes and scripts: the
+model's text on stdout, and what happens meanwhile on stderr.
+
 **Host.** The process that runs the loop for a front end, and owns the
 session, the tools, and the providers. It shows nothing itself.
 

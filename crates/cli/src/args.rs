@@ -17,7 +17,8 @@ Flags:
   -m <model>     model of the session (default: the model set for its provider)
   -o <n>=<v>     a provider option of the session, such as -o effort=high; may be
                  repeated, and an empty value gives one back to the provider's
-  -f <name>      front end for this start (default: the frontend setting)
+  -f <name>      front end for this start (default: the frontend setting, else
+                 plain, which writes the answer to stdout)
 
 A new session keeps what -p, -m, and -o choose. One that is continued uses
 them for this start.

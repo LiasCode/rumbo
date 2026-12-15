@@ -42,13 +42,42 @@ pub fn provider(config: &Config, home: &Home, name: &str) -> Result<Program, Err
     Ok(program)
 }
 
-pub fn frontend(config: &Config, home: &Home, name: &str) -> Result<Program, Error> {
+/// The front end called `name`. The one rumbo comes with is there without
+/// being registered, unless one is registered with a command under its
+/// name, which takes its place.
+pub fn frontend(config: &Config, home: &Home, name: &str) -> Result<Frontend, Error> {
     let chosen = config.frontends.get(name).map(|chosen| match chosen {
         Some(chosen) => (chosen.command.clone(), chosen.config.clone()),
         None => (None, None),
     });
 
-    started(config, home, Kind::Frontend, name, chosen)
+    let replaced = matches!(&chosen, Some((Some(command), _)) if !command.is_empty());
+
+    if name == PLAIN && !replaced {
+        let set = chosen.and_then(|(_, set)| set);
+
+        return Ok(Frontend::Plain {
+            config: set.map(Value::Object),
+        });
+    }
+
+    started(config, home, Kind::Frontend, name, chosen).map(Frontend::Program)
+}
+
+/// The front end rumbo comes with, which a start uses when no other is
+/// chosen.
+pub const PLAIN: &str = "plain";
+
+/// A front end rumbo is the host of.
+#[derive(Debug, Clone)]
+pub enum Frontend {
+    /// The one rumbo comes with, which is part of this program.
+    Plain {
+        /// What the user chose for it.
+        config: Option<Value>,
+    },
+    /// One that is a program of its own.
+    Program(Program),
 }
 
 /// What the file holds of a program: its command and its configuration,

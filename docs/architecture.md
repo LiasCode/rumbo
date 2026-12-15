@@ -10,7 +10,8 @@ providers, which are how the loop reaches a model; on both, beside each
 other, the front ends, which are how a person reaches the loop, and the
 sessions, which are how a conversation is kept; on all of them the agent,
 which puts them together and is the harness; and on the agent the program
-a person starts, which gives the harness what they chose for it.
+a person starts, which gives the harness what they chose for it. Beside
+them is the front end rumbo comes with, which knows none of them.
 
 ## The core
 
@@ -202,11 +203,28 @@ continues, its provider with the model and the options chosen, and the
 front end. What is wrong with any of them is said here, before anything
 starts.
 
-**Host** (`host.rs`, `signals.rs`). Starts the front end, gives the
-harness its ends of the protocol and its provider, and ends as the front
-end does. The terminal's interrupt does not end it, since the front end
-decides what that key means; when the system asks it to end, the run in
-progress is cancelled and recorded as such.
+**Host** (`host.rs`, `signals.rs`). Starts the front end, or runs plain,
+which is part of the program; gives the harness its ends of the protocol
+and its provider; and ends as the front end does. The terminal's interrupt
+does not end it, since the front end decides what that key means; when the
+system asks it to end, the run in progress is cancelled and recorded as
+such.
+
+## The front end rumbo comes with
+
+plain (`crates/plain`) is a front end for pipes and scripts: the model's
+text goes to stdout and what happens meanwhile to stderr, with no control
+of the terminal. It works on what was asked on the command line or piped
+in and ends with it; with a person at the terminal and nothing asked, it
+asks for one objective after another. An interrupt cancels the run in
+progress, through the protocol.
+
+It is a front end like one anybody writes: it depends on no layer, and all
+it knows of rumbo is the protocol (`connection.rs`, `wire.rs`), of which
+it holds only what it uses. The program has it built in, and runs it in
+its own process, where the two speak the protocol over a stream that never
+leaves it; so rumbo works from a terminal with nothing else added, and on
+every system the same way.
 
 ## The framing of the protocols
 

@@ -427,13 +427,6 @@ async fn what_is_wrong_is_said_before_anything_starts() {
             "rumbo: the option effort is one of: low, high; got \"huge\"\n".to_string(),
         ),
         (
-            vec!["go"],
-            format!(
-                "rumbo: no front end chosen: pass -f, or set system.frontend in {config}; \
-                 this version has none of its own yet\n"
-            ),
-        ),
-        (
             vec!["-f", "tui", "go"],
             format!(
                 "rumbo: the front end \"tui\" is not registered: {config} has no frontends.tui, \
@@ -575,6 +568,85 @@ async fn rumbo_starts_the_front_end_chosen_and_ends_as_it_does() {
         (
             Some(1),
             "rumbo: the front end closed the connection before it answered initialize\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn rumbo_comes_with_a_front_end_for_pipes_and_scripts() {
+    let home = Home::new(&with_canned("HOME"));
+
+    // Each rumbo starts the provider anew, which answers the same.
+    replies(home.path(), "canned", &["Hello."]);
+
+    // With no front end chosen it is plain: the answer is all that goes
+    // to stdout, and what happened meanwhile goes to stderr.
+    let (code, out, status) = home.said(&["say", "hi"]).await;
+
+    assert_eq!(code, Some(0), "{status}");
+    assert_eq!(out, "Hello.\n");
+
+    let id = status
+        .strip_prefix("session: ")
+        .and_then(|rest| rest.split_once('\n'))
+        .map(|(id, _)| id.to_string())
+        .expect(&status);
+
+    assert_eq!(
+        status,
+        format!("session: {id}\ntokens: 7 in, 0 cached, 1 out\ncontext 8 tokens\n")
+    );
+
+    // What is piped in is the objective, here of the session's next run.
+    let mut piped = home
+        .rumbo(&["-f", "plain", "-s", &id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = piped.stdin.take().unwrap();
+
+    stdin.write_all(b"and again\n").await.unwrap();
+    drop(stdin);
+
+    let ended = soon(piped.wait_with_output()).await.unwrap();
+
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(String::from_utf8(ended.stdout).unwrap(), "Hello.\n");
+
+    let asked = home.requests("canned");
+    let last = asked.last().unwrap();
+
+    assert_eq!(last["params"]["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        last["params"]["messages"][2]["content"][0]["text"],
+        "and again"
+    );
+
+    // With nothing asked and nobody to ask, there is nothing to do.
+    let (code, out, status) = home.said(&[]).await;
+
+    assert_eq!(
+        (code, out.as_str(), status.as_str()),
+        (Some(1), "", "rumbo: no objective given\n")
+    );
+
+    // It has no configuration, so one chosen for it is refused.
+    let home = Home::new(&format!(
+        "{}frontends:\n  plain:\n    config:\n      theme: dark\n",
+        with_canned("HOME")
+    ));
+
+    let (code, _, status) = home.said(&["go"]).await;
+
+    assert_eq!(
+        (code, status.as_str()),
+        (
+            Some(1),
+            "rumbo: plain has no configuration, and was given theme; take it out of \
+             frontends.plain.config\n"
         )
     );
 }

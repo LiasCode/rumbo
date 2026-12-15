@@ -17,6 +17,7 @@ path = "src/main.rs"
 rumbo-agent.workspace = true
 rumbo-core.workspace = true
 rumbo-frontend.workspace = true
+rumbo-plain.workspace = true
 rumbo-provider.workspace = true
 rumbo-session.workspace = true
 
@@ -24,7 +25,7 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "macros", "rt", "signal"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "signal", "sync"] }
 
 [dev-dependencies]
 tempfile.workspace = true

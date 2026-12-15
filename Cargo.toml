@@ -18,6 +18,7 @@ rumbo-agent = { path = "crates/agent" }
 rumbo-core = { path = "crates/core" }
 rumbo-frontend = { path = "crates/frontend" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
+rumbo-plain = { path = "crates/plain" }
 rumbo-procgroup = { path = "crates/procgroup" }
 rumbo-provider = { path = "crates/provider" }
 rumbo-session = { path = "crates/session" }
