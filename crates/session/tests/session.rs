@@ -13,8 +13,8 @@ use rumbo_core::{
 };
 use rumbo_provider::{Listener, ProviderError, Report, Usage};
 use rumbo_session::{
-    Ending, New, NoteKind, RESUMED, Record, Recorder, Said, Session, SessionError, Stamp, Store,
-    System, Told, build, history,
+    Ending, New, NoteKind, Point, RESUMED, Record, Recorder, Said, Session, SessionError, Stamp,
+    Store, Summary, System, Told, build, history, points, summarize,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -211,7 +211,7 @@ fn a_session_is_a_directory_a_person_can_read() {
     assert!(store.sessions(None).unwrap().is_empty());
 
     let session = store.create(new("/work", "fix the test")).unwrap();
-    let id = session.info().id.clone();
+    let id = session.info().id;
     let dir = data.path().join("sessions").join(&id);
 
     assert_eq!(id.len(), 8);
@@ -272,7 +272,7 @@ fn a_session_is_one_process_s_at_a_time() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
     let session = store.create(new("/work", "")).unwrap();
-    let id = session.info().id.clone();
+    let id = session.info().id;
 
     assert!(matches!(store.open(&id), Err(SessionError::Locked(_))));
     assert!(store.in_use(&id).unwrap());
@@ -292,6 +292,111 @@ fn a_session_is_one_process_s_at_a_time() {
         Err(SessionError::NotFound(_))
     ));
     assert!(!store.in_use("0000aaaa").unwrap());
+}
+
+#[test]
+fn what_a_session_is_can_change_while_it_is_held() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path());
+    let session = store.create(new("/work", "fix the test")).unwrap();
+    let before = session.info();
+
+    session.rename("the flaky test").unwrap();
+    session
+        .choose("other", "big", Some(&json!({"budget": 3})))
+        .unwrap();
+
+    let info = session.info();
+
+    assert_eq!(info, store.session(&before.id).unwrap());
+    assert_eq!(
+        (info.title.as_str(), info.provider.as_str()),
+        ("the flaky test", "other")
+    );
+    assert_eq!(info.model, "big");
+    assert_eq!(info.options, Some(json!({"budget": 3})));
+    assert_eq!((&info.dir, info.created), (&before.dir, before.created));
+
+    // A title another process gave it meanwhile is not lost.
+    let file = data
+        .path()
+        .join("sessions")
+        .join(&before.id)
+        .join("session.json");
+
+    let retitled = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("the flaky test", "from elsewhere");
+
+    std::fs::write(&file, retitled).unwrap();
+    session.choose("other", "small", None).unwrap();
+
+    let info = session.info();
+
+    assert_eq!(
+        (info.title.as_str(), info.model.as_str(), info.options),
+        ("from elsewhere", "small", None)
+    );
+}
+
+#[test]
+fn a_branch_is_a_session_with_a_copy_of_another_up_to_a_point() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path());
+    let session = store.create(new("/work", "fix the test")).unwrap();
+    let id = session.info().id;
+
+    for objective in ["first", "second"] {
+        session.begin(&system(), objective, &[]).unwrap();
+        session.finish(&Ending::Done).unwrap();
+    }
+
+    let found = points(&session.entries().unwrap());
+
+    assert_eq!(
+        found,
+        [
+            Point {
+                seq: 2,
+                text: "first".to_string()
+            },
+            Point {
+                seq: 4,
+                text: "second".to_string()
+            },
+        ]
+    );
+
+    // The other is held meanwhile, and is left as it is.
+    let branch = store.branch(&id, found[1].seq - 1).unwrap();
+
+    assert_ne!(branch.id, id);
+    assert_eq!(branch.title, "Branch fix the test");
+    assert_eq!(branch.parent.as_deref(), Some(id.as_str()));
+    assert_eq!(branch.parent_seq, Some(3));
+    assert_eq!(
+        (branch.dir.as_str(), branch.model.as_str()),
+        ("/work", "small")
+    );
+    assert_eq!(branch.options, Some(json!({"effort": "high"})));
+    assert_eq!(lines(data.path(), &branch.id), lines(data.path(), &id)[..3]);
+    assert_eq!(lines(data.path(), &id).len(), 5);
+
+    // It goes on by itself, from the number it was left at.
+    let opened = store.open(&branch.id).unwrap();
+
+    opened.begin(&system(), "instead", &[]).unwrap();
+
+    assert_eq!(lines(data.path(), &branch.id)[3]["seq"], 4);
+
+    // A branch of a branch is not called one twice.
+    let again = store.branch(&branch.id, 4).unwrap();
+
+    assert_eq!(again.title, "Branch fix the test");
+    assert!(matches!(
+        store.branch("0000aaaa", 1),
+        Err(SessionError::NotFound(_))
+    ));
 }
 
 #[test]
@@ -346,7 +451,7 @@ fn a_line_a_process_died_writing_is_no_entry() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
     let session = store.create(new("/work", "")).unwrap();
-    let id = session.info().id.clone();
+    let id = session.info().id;
     let path = data.path().join("sessions").join(&id).join("entries.jsonl");
 
     session.finish(&Ending::Cancelled).unwrap();
@@ -389,7 +494,7 @@ async fn a_run_is_recorded_as_it_happens() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::new(data.path());
     let session = Arc::new(store.create(new("/work", "")).unwrap());
-    let id = session.info().id.clone();
+    let id = session.info().id;
 
     let mut conversation = session
         .begin(&system(), "say hi", &["notes.txt".to_string()])
@@ -507,7 +612,7 @@ async fn a_run_that_was_stopped_is_resumed_where_it_stopped() {
 
     // Another process continues it: the call that never got a result is
     // closed with one that says so, and the model is told what happened.
-    let id = session.info().id.clone();
+    let id = session.info().id;
 
     drop(session);
 
@@ -607,7 +712,22 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
         .finish(&Ending::Failed("the disk is full".to_string()))
         .unwrap();
 
-    let told = history(&session.entries().unwrap());
+    let entries = session.entries().unwrap();
+
+    assert_eq!(
+        summarize(&entries),
+        Summary {
+            requests: 2,
+            spent: Usage {
+                input: 20,
+                output: 10,
+                cache_read: 200,
+                cache_write: 40,
+            }
+        }
+    );
+
+    let told = history(&entries);
 
     assert!(matches!(
         &told[told.len() - 3..],

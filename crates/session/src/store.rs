@@ -15,6 +15,10 @@ use crate::{clock, os};
 pub(crate) const SESSION_FILE: &str = "session.json";
 pub(crate) const ENTRIES_FILE: &str = "entries.jsonl";
 
+/// What the title of a branch starts with, before the title of the session
+/// it came from.
+const BRANCH: &str = "Branch ";
+
 /// Why something could not be done with a session.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -106,8 +110,6 @@ impl Store {
 
     /// Makes a session, and opens it for this process alone.
     pub fn create(&self, new: New) -> Result<Session, SessionError> {
-        os::private_dir(&self.root)?;
-
         let created = clock::now();
 
         let described = Described {
@@ -121,22 +123,78 @@ impl Store {
             created_at: clock::write(created),
         };
 
+        let id = self.make(&described, created, "")?;
+
+        self.open(&id)
+    }
+
+    /// Makes a branch of the session `from`: a new session with a copy of
+    /// its entries up to the one numbered `up_to`. The entries keep their
+    /// numbers and times, so the history of the branch reads as the other's
+    /// did. No process holds the branch when it is made, and the session it
+    /// came from is left as it is.
+    pub fn branch(&self, from: &str, up_to: u64) -> Result<Info, SessionError> {
+        let dir = self.dir(from)?;
+        let source = self.session(from)?;
+        let path = dir.join(ENTRIES_FILE);
+        let (entries, _) = read_entries(&path)?;
+
+        // The lines are copied as they are, so what this rumbo does not
+        // know of an entry is kept.
+        let taken = entries.iter().filter(|entry| entry.seq <= up_to).count();
+
+        let copied: String = fs::read_to_string(&path)?
+            .split_inclusive('\n')
+            .take(taken)
+            .collect();
+
+        let created = clock::now();
+
+        // A list of sessions tells the branch from where it came from by
+        // its title.
+        let title = match source.title.as_str() {
+            "" => String::new(),
+            title if title.starts_with(BRANCH) => title.to_string(),
+            title => format!("{BRANCH}{title}"),
+        };
+
+        let described = Described {
+            title,
+            parent: Some(source.id.clone()),
+            parent_seq: Some(up_to),
+            created_at: clock::write(created),
+            ..Described::from(&source)
+        };
+
+        let id = self.make(&described, created, &copied)?;
+
+        self.session(&id)
+    }
+
+    /// Makes the directory of a new session that holds `entries`, and
+    /// returns its id.
+    fn make(
+        &self,
+        described: &Described,
+        created: SystemTime,
+        entries: &str,
+    ) -> Result<String, SessionError> {
+        os::private_dir(&self.root)?;
+
         // It is made under another name and then renamed, so it is only
         // ever seen whole.
         let staging = tempfile::Builder::new()
             .prefix(".new-")
             .tempdir_in(&self.root)?;
 
-        let entries = File::create(staging.path().join(ENTRIES_FILE))?;
+        let mut entries_file = File::create(staging.path().join(ENTRIES_FILE))?;
 
-        entries.set_modified(created)?;
-        drop(entries);
+        entries_file.write_all(entries.as_bytes())?;
+        entries_file.sync_all()?;
+        entries_file.set_modified(created)?;
+        drop(entries_file);
 
-        let mut described_file = File::create(staging.path().join(SESSION_FILE))?;
-
-        described_file.write_all(&written(&described)?)?;
-        described_file.sync_all()?;
-        drop(described_file);
+        write(staging.path(), described)?;
 
         // An id another session has is tried again, since a directory does
         // not take the place of one that holds something.
@@ -148,7 +206,7 @@ impl Store {
                     // The directory is the session's now, not one to clean.
                     let _ = staging.keep();
 
-                    return self.open(&id);
+                    return Ok(id);
                 }
                 Err(_) if self.root.join(&id).exists() => {}
                 Err(error) => return Err(error.into()),
@@ -167,46 +225,7 @@ impl Store {
 
     /// What the session `id` is.
     pub fn session(&self, id: &str) -> Result<Info, SessionError> {
-        let dir = self.dir(id)?;
-        let path = dir.join(SESSION_FILE);
-
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(SessionError::NotFound(id.to_string()));
-            }
-            Err(error) => return Err(error.into()),
-        };
-
-        let unreadable = |why: String| SessionError::Unreadable {
-            path: path.clone(),
-            why,
-        };
-
-        let described: Described =
-            serde_json::from_str(&raw).map_err(|error| unreadable(error.to_string()))?;
-
-        let created = clock::read(&described.created_at)
-            .ok_or_else(|| unreadable(format!("created_at: {:?}", described.created_at)))?;
-
-        // A session was last used when its entries last changed: each
-        // append sets that time itself.
-        let used = fs::metadata(dir.join(ENTRIES_FILE))
-            .and_then(|entries| entries.modified())
-            .map_or(created, |changed| changed.max(created));
-
-        Ok(Info {
-            id: id.to_string(),
-            dir: described.dir,
-            title: described.title,
-            provider: described.provider,
-            model: described.model,
-            options: described.options,
-            parent: described.parent,
-            parent_seq: described.parent_seq,
-            created,
-            used,
-        })
+        read(&self.dir(id)?, id)
     }
 
     /// The sessions of the directory `dir`, or of every directory, most
@@ -310,13 +329,103 @@ impl Store {
     }
 }
 
-/// `session.json` as it is written, for a person to read.
-fn written(described: &Described) -> serde_json::Result<Vec<u8>> {
+impl From<&Info> for Described {
+    fn from(info: &Info) -> Self {
+        Self {
+            dir: info.dir.clone(),
+            title: info.title.clone(),
+            provider: info.provider.clone(),
+            model: info.model.clone(),
+            options: info.options.clone(),
+            parent: info.parent.clone(),
+            parent_seq: info.parent_seq,
+            created_at: clock::write(info.created),
+        }
+    }
+}
+
+/// What the session `id`, whose directory is `dir`, is.
+fn read(dir: &Path, id: &str) -> Result<Info, SessionError> {
+    let path = dir.join(SESSION_FILE);
+
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(SessionError::NotFound(id.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let unreadable = |why: String| SessionError::Unreadable {
+        path: path.clone(),
+        why,
+    };
+
+    let described: Described =
+        serde_json::from_str(&raw).map_err(|error| unreadable(error.to_string()))?;
+
+    let created = clock::read(&described.created_at)
+        .ok_or_else(|| unreadable(format!("created_at: {:?}", described.created_at)))?;
+
+    // A session was last used when its entries last changed: each append
+    // sets that time itself.
+    let used = fs::metadata(dir.join(ENTRIES_FILE))
+        .and_then(|entries| entries.modified())
+        .map_or(created, |changed| changed.max(created));
+
+    Ok(Info {
+        id: id.to_string(),
+        dir: described.dir,
+        title: described.title,
+        provider: described.provider,
+        model: described.model,
+        options: described.options,
+        parent: described.parent,
+        parent_seq: described.parent_seq,
+        created,
+        used,
+    })
+}
+
+/// Writes `session.json` in `dir`, for a person to read. It takes the place
+/// of the one there in one step, so it is never read half written.
+fn write(dir: &Path, described: &Described) -> Result<(), SessionError> {
     let mut written = serde_json::to_vec_pretty(described)?;
 
     written.push(b'\n');
 
-    Ok(written)
+    let mut file = tempfile::Builder::new().prefix(".tmp-").tempfile_in(dir)?;
+
+    file.write_all(&written)?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(SESSION_FILE))
+        .map_err(|error| error.error)?;
+
+    Ok(())
+}
+
+/// Changes what the session `id`, whose directory is `dir`, is, and returns
+/// what it is then. The directory is held meanwhile, so two processes that
+/// read the file to write it back do not lose each other's change.
+pub(crate) fn change(
+    dir: &Path,
+    id: &str,
+    apply: impl FnOnce(&mut Info),
+) -> Result<Info, SessionError> {
+    let _held = match os::hold_dir(dir) {
+        Ok(held) => held,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(SessionError::NotFound(id.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let mut info = read(dir, id)?;
+
+    apply(&mut info);
+    write(dir, &Described::from(&info))?;
+
+    Ok(info)
 }
 
 /// The id of a new session: eight hexadecimal digits that nothing chose.

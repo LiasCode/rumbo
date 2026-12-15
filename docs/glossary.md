@@ -66,6 +66,10 @@ or that a request was sent again. The model is never sent it.
 failed, was cancelled, or its process died. The model is told that it was
 interrupted, and goes on with the same objective.
 
+**Branch.** A new session that starts with a copy of what another holds,
+as it is or as it was before something the person asked. The other is left
+as it is.
+
 **Compaction.** An entry that replaces everything the model saw before it
 with a summary. This rumbo reads the ones a session holds and does not
 write them yet.
@@ -105,9 +109,9 @@ registered, and what the user chooses for it goes over what it comes with.
 of the files they gave with it.
 
 **Function of the host.** Something a person can ask of the host itself,
-whatever the provider, such as quitting. The host describes its functions
-as a provider describes its own, so a front end offers them without
-knowing them beforehand.
+whatever the provider, such as changing the model of the session. The host
+describes its functions as a provider describes its own, so a front end
+offers them without knowing them beforehand.
 
 **Tool.** One capability offered to the model, declared by a name, a
 description, and the schema of its arguments.

@@ -9,9 +9,11 @@
 //! makes.
 
 mod followers;
+mod functions;
 mod harness;
+pub mod options;
 mod source;
 mod told;
 
 pub use harness::{Error, Settings, serve};
-pub use source::Source;
+pub use source::{Providers, Set, Source};

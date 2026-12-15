@@ -83,8 +83,9 @@ you, without asking and without a sandbox.
   `request`, and the rest. The file is edited by hand.
 - Extensions, skills, the `computer` tool, and your instructions.
 - Summarizing a conversation that got long: `compact_at` is not read.
-- The functions of the host a front end offers, but for `quit`, and the
-  functions of a provider, such as signing in.
+- The functions a front end offers to change what is chosen in the file;
+  those of the session, such as changing its model or making a branch of
+  it, are there. And the functions of a provider, such as signing in.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

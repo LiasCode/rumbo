@@ -16,20 +16,19 @@ The host's side of it is the `rumbo-frontend` crate
 ([crates/frontend](../crates/frontend)); the host is the harness, the
 `rumbo-agent` crate ([crates/agent](../crates/agent)), and `rumbo` is the
 program that starts it ([crates/cli](../crates/cli)). Together they do not
-do yet all that this document says of the host. Of the front ends of its
-own rumbo has `plain`, which a start uses when no other is chosen, and not
-`tui`; `plain` is part of the program, so there is no `rumbo attach`. A
-session that is continued uses what `-p`, `-m`, and `-o` choose for that start and does not
-keep it. The host does not say what its processes use, so `processes` is
-not found. It reaches a provider only for its answers, so `invoke` calls
-only the host's own functions, and the host asks nothing with `ask`. It
-has no ambient context, no tool of its says what it is doing, and it does
-not summarize a conversation, so it sends no `context` and no
-`tool_progress` events, though a history tells the context and the
-summaries a session already holds. The files given with a `steer` reach
-the model, and a history tells them in the text of the steer, not in its
-`files`. And of the [functions of the host](#functions-of-the-host) it has
-only `quit`.
+do yet all that this document says of the host. Of the front ends of its own
+rumbo has `plain`, which a start uses when no other is chosen, and not
+`tui`; `plain` is part of the program, so there is no `rumbo attach`. The
+host does not say what its processes use, so `processes` is not found.
+`invoke` calls only the host's own functions, and not a provider's, and the
+host asks nothing with `ask`. It has no ambient context, no tool of its says
+what it is doing, and it does not summarize a conversation, so it sends no
+`context` and no `tool_progress` events, though a history tells the context
+and the summaries a session already holds. The files given with a `steer`
+reach the model, and a history tells them in the text of the steer, not in
+its `files`. And of the [functions of the host](#functions-of-the-host) it
+has `quit`, those of the session but `skills` and `compact`, and `providers`
+and `provider-models`: none that changes the configuration file yet.
 
 ## Transport
 

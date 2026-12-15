@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::process::{Diagnostics, Process};
 use crate::provider::{CompleteParams, Completion, Provider, ProviderError};
-use crate::wire::Description;
+use crate::wire::{Description, Listing};
 
 /// A provider made of provider processes, started as requests need them. A
 /// process answers one request at a time, so each request takes one that no
@@ -66,6 +66,14 @@ impl Pool {
         let state = self.state();
 
         state.said.as_ref().and_then(|said| said.config.clone())
+    }
+
+    /// Calls a function of the provider that lists the values of something,
+    /// as [`Process::list`] does.
+    pub async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
+        let lease = self.take().await?;
+
+        lease.process().list(name).await
     }
 
     /// Stops the idle processes now, and the busy ones when their request

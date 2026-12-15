@@ -4,7 +4,8 @@
 //! says what they mean ([`Entry`], [`Record`]), rebuilds from them the
 //! conversation a model is sent ([`build`]), records a run as it happens
 //! ([`Recorder`]), and tells what a session holds to whoever shows it
-//! ([`history`]).
+//! ([`history`]), what it cost ([`summarize`]), and where a branch of it can
+//! start ([`points`]).
 
 mod clock;
 mod entry;
@@ -13,6 +14,7 @@ mod os;
 mod recorder;
 mod session;
 mod store;
+mod summary;
 mod transcript;
 
 pub use entry::{
@@ -22,4 +24,5 @@ pub use history::{COMPACTED, Told, history};
 pub use recorder::{Recorder, Stamp};
 pub use session::{Ending, Session};
 pub use store::{Info, New, SessionError, Store};
+pub use summary::{Point, Summary, points, summarize};
 pub use transcript::{RESUMED, State, build};

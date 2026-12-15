@@ -37,6 +37,14 @@ pub trait Host: Send + Sync {
     /// connection opened.
     async fn function(&self, name: &str, params: Option<Value>) -> Result<HostResult, String>;
 
+    /// Whether the function `name` of the host can take long, as one that
+    /// asks a provider does. It is then answered in the background, where a
+    /// cancel reaches it; any other is answered before the next request is
+    /// read, so what it changes holds for the requests after it.
+    fn slow(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Tells what the host's session holds, or nothing when the host keeps
     /// no history. It is answered before the next request is read, so a
     /// front end that asks for it before a run gets it whole.

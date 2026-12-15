@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use rumbo_core::Conversation;
+use serde_json::Value;
 
 use crate::entry::{Entry, Note, NoteKind, Record, Said, System};
-use crate::store::{ENTRIES_FILE, Info, SessionError, read_entries};
+use crate::store::{self, ENTRIES_FILE, Info, SessionError, read_entries};
 use crate::transcript::{RESUMED, State, build};
 use crate::{clock, os};
 
@@ -24,7 +25,9 @@ pub enum Ending {
 /// it. Dropping it gives the session back.
 #[derive(Debug)]
 pub struct Session {
-    info: Info,
+    info: Mutex<Info>,
+    /// The session's directory.
+    dir: PathBuf,
     /// The file of the entries.
     path: PathBuf,
     log: Mutex<Log>,
@@ -74,7 +77,8 @@ impl Session {
         };
 
         Ok(Self {
-            info,
+            info: Mutex::new(info),
+            dir,
             path,
             log: Mutex::new(log),
             _held: held,
@@ -82,8 +86,42 @@ impl Session {
     }
 
     /// What the session is.
-    pub fn info(&self) -> &Info {
-        &self.info
+    pub fn info(&self) -> Info {
+        self.info
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Gives the session the title a person chose.
+    pub fn rename(&self, title: &str) -> Result<(), SessionError> {
+        self.change(|info| info.title = title.to_string())
+    }
+
+    /// Keeps what the session uses from now on: its provider, the model,
+    /// and the values chosen for the provider's options.
+    pub fn choose(
+        &self,
+        provider: &str,
+        model: &str,
+        options: Option<&Value>,
+    ) -> Result<(), SessionError> {
+        self.change(|info| {
+            info.provider = provider.to_string();
+            info.model = model.to_string();
+            info.options = options.cloned();
+        })
+    }
+
+    /// Changes what the session is, on the disk first. What the file holds
+    /// is what is changed, since a rumbo that does not hold the session can
+    /// have given it another title.
+    fn change(&self, apply: impl FnOnce(&mut Info)) -> Result<(), SessionError> {
+        let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
+
+        *info = store::change(&self.dir, &info.id, apply)?;
+
+        Ok(())
     }
 
     /// The entries of the session, oldest first.

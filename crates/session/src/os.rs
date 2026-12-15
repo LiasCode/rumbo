@@ -35,6 +35,34 @@ pub(crate) fn hold(dir: &Path, _entries: &File) -> io::Result<Option<File>> {
     Ok(Some(beside))
 }
 
+/// Waits until this process has the directory `dir` of a session to change
+/// what the session is, and has it until what it returns is dropped. It is
+/// apart from holding the session: one that is held can be renamed by
+/// another process.
+#[cfg(unix)]
+pub(crate) fn hold_dir(dir: &Path) -> io::Result<File> {
+    let held = File::open(dir)?;
+
+    held.lock()?;
+
+    Ok(held)
+}
+
+/// Windows cannot lock a directory, so a file in it that holds nothing
+/// stands for it.
+#[cfg(windows)]
+pub(crate) fn hold_dir(dir: &Path) -> io::Result<File> {
+    let held = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("change.lock"))?;
+
+    held.lock()?;
+
+    Ok(held)
+}
+
 fn lock(file: &File) -> io::Result<()> {
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),

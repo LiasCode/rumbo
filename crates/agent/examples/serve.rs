@@ -11,9 +11,37 @@
 
 use std::sync::Arc;
 
-use rumbo_agent::{Settings, serve};
+use rumbo_agent::{Providers, Set, Settings, Source, serve};
 use rumbo_core::CancellationToken;
-use rumbo_provider::Pool;
+use rumbo_provider::{Diagnostics, Pool};
+
+/// The providers the session can use: here one, a process of its own that
+/// starts when it is first needed. What it writes to its stderr goes where
+/// the harness says, which is to the front end.
+struct Only {
+    command: Vec<String>,
+}
+
+const NAME: &str = "example";
+
+impl Providers for Only {
+    fn all(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(vec![(NAME.to_string(), self.command.join(" "))])
+    }
+
+    fn set(&self, name: &str) -> Result<Set, String> {
+        match name {
+            NAME => Ok(Set::default()),
+            _ => Err(format!("there is no provider {name}")),
+        }
+    }
+
+    fn connect(&self, name: &str, diagnostics: Diagnostics) -> Result<Arc<dyn Source>, String> {
+        self.set(name)?;
+
+        Ok(Arc::new(Pool::new(self.command.clone(), None, diagnostics)))
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,15 +55,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         data: data.into(),
         dir: std::env::current_dir()?,
         session: Some(session.clone()).filter(|session| session != "new"),
-        provider: "example".to_string(),
+        provider: NAME.to_string(),
         model: model.clone(),
         ..Settings::default()
     };
 
-    // The provider is a process of its own, started when it is first
-    // needed. What it writes to its stderr goes where the harness says,
-    // which is to the front end.
-    let command = command.to_vec();
+    let providers = Only {
+        command: command.to_vec(),
+    };
 
     // Nothing ends this harness but its front end.
     let stop = CancellationToken::new();
@@ -45,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::io::stdout(),
         settings,
         stop,
-        |diagnostics| Arc::new(Pool::new(command, None, diagnostics)),
+        Arc::new(providers),
     )
     .await?;
 

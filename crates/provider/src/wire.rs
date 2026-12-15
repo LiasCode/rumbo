@@ -11,6 +11,7 @@ pub const VERSION: u32 = 1;
 
 pub(crate) const INITIALIZE: &str = "initialize";
 pub(crate) const COMPLETE: &str = "complete";
+pub(crate) const INVOKE: &str = "invoke";
 pub(crate) const CANCEL: &str = "cancel";
 pub(crate) const DELTA: &str = "delta";
 pub(crate) const SHUTDOWN: &str = "shutdown";
@@ -117,6 +118,29 @@ pub struct Usage {
     pub cache_read: u64,
     #[serde(default)]
     pub cache_write: u64,
+}
+
+/// What a function that lists the values of something answers with.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub(crate) struct Listed {
+    #[serde(default)]
+    pub values: Vec<Listing>,
+}
+
+/// One of the values a function lists, with what a person needs to
+/// recognize it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Listing {
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Invoke<'a> {
+    pub name: &'a str,
 }
 
 #[derive(Serialize)]

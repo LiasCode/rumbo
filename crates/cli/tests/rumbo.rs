@@ -254,7 +254,10 @@ fn with_canned(home: &str) -> String {
 
 #[tokio::test]
 async fn serve_is_the_host_of_the_front_end_that_started_it() {
-    let home = Home::new(&with_canned("HOME"));
+    let home = Home::new(&format!(
+        "{}  local:\n    command: [/bin/local, --fast]\n  broken:\n    model: none\n",
+        with_canned("HOME")
+    ));
 
     replies(home.path(), "canned", &["Hello.", "Again."]);
 
@@ -289,7 +292,7 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
     assert_eq!(requests[1]["params"]["max_tokens"], 900);
 
     // The session is continued by its id, or as the latest of the
-    // directory, with what the command line chooses for this start.
+    // directory, and keeps what the command line chooses for it.
     std::fs::remove_file(home.path().join("canned.requests")).unwrap();
 
     let mut front =
@@ -318,6 +321,50 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
     assert_eq!(asked[0]["params"]["model"], "big");
     assert_eq!(asked[0]["params"]["options"], json!({"effort": "high"}));
     assert_eq!(asked[0]["params"]["messages"].as_array().unwrap().len(), 3);
+
+    let mut front = FrontEnd::start(&home, &["serve", "-c"]).await;
+
+    assert_eq!(front.hello["model"], "big");
+
+    // A front end is told the providers there are, also one that cannot be
+    // started, and changes to another.
+    let (listed, _) = front
+        .ask(1, "invoke", json!({"target": "host", "name": "providers"}))
+        .await;
+
+    let command: Vec<String> =
+        serde_json::from_str(&canned(&home.path().display().to_string(), "canned")).unwrap();
+
+    assert_eq!(
+        listed["result"]["values"],
+        json!([
+            {"value": "broken", "description": format!(
+                "the provider \"broken\" has no command in {}",
+                home.path().join("config.yaml").display()
+            )},
+            {"value": "canned", "description": command.join(" ")},
+            {"value": "local", "description": "/bin/local --fast"},
+        ])
+    );
+
+    let (used, _) = front
+        .ask(
+            2,
+            "invoke",
+            json!({"target": "host", "name": "use", "params": {"provider": "local", "model": "tiny"}}),
+        )
+        .await;
+
+    assert_eq!(used["result"]["state"]["provider"], "local");
+    assert_eq!(front.close().await, Some(0));
+
+    let front = FrontEnd::start(&home, &["serve", "-c"]).await;
+
+    assert_eq!(
+        (&front.hello["provider"], &front.hello["model"]),
+        (&json!("local"), &json!("tiny"))
+    );
+    assert_eq!(front.close().await, Some(0));
 
     let (code, _, said) = home.said(&["serve", "-s", &id, "-r"]).await;
 

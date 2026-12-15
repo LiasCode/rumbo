@@ -253,7 +253,7 @@ impl Shared {
             Some(wire::STEER) => self.steer(&message),
             Some(wire::CANCEL) => self.cancel(&message.params().unwrap_or_default()),
             Some(wire::DESCRIBE) => self.describe(&message, host, active),
-            Some(wire::INVOKE) => self.invoke(&message, host).await,
+            Some(wire::INVOKE) => self.invoke(&message, host, active).await,
 
             Some(wire::HISTORY) => match host.history() {
                 Some(history) => self.told(message.id, history.as_ref().map(told)),
@@ -383,30 +383,43 @@ impl Shared {
             return;
         };
 
+        let host = host.clone();
+
+        self.later(id, active, async move { host.describe().await });
+    }
+
+    /// Answers the request `id` with what `answering` comes to, in the
+    /// background, unless the front end cancels it first.
+    fn later<T: Serialize>(
+        self: &Arc<Self>,
+        id: i64,
+        active: &mut JoinSet<()>,
+        answering: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) {
         let cancel = CancellationToken::new();
         let shared = self.clone();
-        let host = host.clone();
 
         shared.calls().insert(id, cancel.clone());
 
         active.spawn(async move {
-            let described = tokio::select! {
+            let answer = tokio::select! {
                 _ = cancel.cancelled() => Err("cancelled before it finished".to_string()),
-                described = host.describe() => described,
+                answer = answering => answer,
             };
 
             shared.calls().remove(&id);
-
-            match described {
-                Ok(described) => shared.outbox.result(id, &described),
-                Err(error) => shared.outbox.failure(id, jsonrpc::INTERNAL, &error),
-            }
+            shared.told(Some(id), answer);
         });
     }
 
     /// Calls a function of the host, which is answered before the next
-    /// message is read.
-    async fn invoke(&self, message: &Incoming, host: &Arc<dyn Host>) {
+    /// message is read unless it is one that can take long.
+    async fn invoke(
+        self: &Arc<Self>,
+        message: &Incoming,
+        host: &Arc<dyn Host>,
+        active: &mut JoinSet<()>,
+    ) {
         let Some(id) = message.id else {
             return;
         };
@@ -434,15 +447,22 @@ impl Shared {
             return;
         }
 
+        if host.slow(&params.name) {
+            let host = host.clone();
+
+            self.later(id, active, async move {
+                host.function(&params.name, params.params).await
+            });
+
+            return;
+        }
+
         let answer = tokio::select! {
             _ = self.quit.cancelled() => return,
             answer = host.function(&params.name, params.params) => answer,
         };
 
-        match answer {
-            Ok(answer) => self.outbox.result(id, &answer),
-            Err(error) => self.outbox.failure(id, jsonrpc::INTERNAL, &error),
-        }
+        self.told(Some(id), answer);
     }
 
     /// Answers a request with what the host told, or with why it did not.

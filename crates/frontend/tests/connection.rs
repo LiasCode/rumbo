@@ -145,8 +145,18 @@ impl Host for Scripted {
                 Ok(HostResult::default())
             }
 
+            "models" => {
+                self.described.notified().await;
+
+                Ok(HostResult::default())
+            }
+
             _ => Err(format!("the host has no function {name}")),
         }
+    }
+
+    fn slow(&self, name: &str) -> bool {
+        name == "models"
     }
 
     fn history(&self) -> Option<Result<History, String>> {
@@ -648,6 +658,29 @@ async fn a_function_of_the_host_is_called_by_name() {
         .await;
 
     assert_eq!(session.front.read().await["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn a_slow_function_does_not_hold_up_what_comes_after_it() {
+    let mut session = serve(ends_with(Ok(()))).await;
+
+    let invoke = |id: i64, name: &str| json!({"id": id, "method": "invoke", "params": {"target": "host", "name": name}});
+
+    session.front.send(invoke(1, "models")).await;
+    session.front.send(invoke(2, "echo")).await;
+
+    assert_eq!(session.front.read().await["id"], 2);
+
+    // It can be given up, like a description.
+    session
+        .front
+        .send(json!({"method": "cancel", "params": {"invoke": 1}}))
+        .await;
+
+    let given_up = session.front.read().await;
+
+    assert_eq!(given_up["id"], 1);
+    assert_eq!(given_up["error"]["message"], "cancelled before it finished");
 }
 
 #[tokio::test]

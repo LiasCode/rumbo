@@ -20,8 +20,7 @@ Flags:
   -f <name>      front end for this start (default: the frontend setting, else
                  plain, which writes the answer to stdout)
 
-A new session keeps what -p, -m, and -o choose. One that is continued uses
-them for this start.
+A session keeps what -p, -m, and -o choose, also one that is continued.
 
 What is chosen is read from config.yaml in rumbo's directory, which is
 RUMBO_HOME, or .rumbo in your home directory.

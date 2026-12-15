@@ -1,7 +1,7 @@
 use std::env;
 use std::sync::Arc;
 
-use rumbo_agent::Settings;
+use rumbo_agent::{Settings, options};
 use rumbo_provider::{Choice, Pool};
 use rumbo_session::Store;
 use serde_json::Value;
@@ -10,16 +10,16 @@ use crate::args::Flags;
 use crate::config::Config;
 use crate::error::Error;
 use crate::home::Home;
-use crate::options;
 use crate::programs::{self, Frontend, PLAIN, Program};
+use crate::providers::Registered;
 
 /// What a start of rumbo uses, worked out from the command line, what the
 /// user chose, and the session it continues. What is wrong with any of
 /// them is found here, before a front end starts.
 pub struct Start {
     pub settings: Settings,
-    /// The program of the session's provider.
-    pub provider: Program,
+    /// The providers the session can use.
+    pub providers: Registered,
     /// The front end rumbo is the host of, when it is not the front end
     /// that started rumbo.
     pub frontend: Option<Frontend>,
@@ -30,7 +30,7 @@ pub struct Start {
 pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
     let home = Home::find()?;
     let config = Config::read(&home.config)?;
-    let file = home.config.display();
+    let file = home.config.display().to_string();
 
     if flags.resume && !flags.objective.is_empty() {
         return Err(Error::said(
@@ -87,6 +87,10 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
     // for, so another one starts without them.
     let own = flags.provider.is_none();
 
+    // What the command line chose is the session's from now on, as what a
+    // front end chooses for it is.
+    let keep = !own || flags.model.is_some() || !flags.options.is_empty();
+
     if let Some(other) = flags.provider.filter(|other| other != &name) {
         name = other;
         model.clear();
@@ -120,7 +124,9 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
     if !flags.options.is_empty() {
         let offered = offered(&name, &provider).await?;
 
-        chosen = options::chosen(&name, &offered, chosen, &flags.options)?;
+        chosen = options::choose(&name, &offered, chosen.as_ref(), &flags.options)
+            .map_err(Error::Said)?
+            .options;
     }
 
     // A front end can choose a model before its first task; one given a
@@ -132,7 +138,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
     }
 
     let settings = Settings {
-        data: home.data,
+        data: home.data.clone(),
         dir,
         session: session.map(|session| session.id),
         provider: name,
@@ -140,7 +146,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         // An empty object says none is chosen, also to a session that had
         // some.
         options: Some(chosen.unwrap_or_else(|| Value::Object(serde_json::Map::new()))),
-        config: provider.config.clone(),
+        keep,
         max_tokens: config.system.max_tokens()?,
         max_turns: config.system.max_turns()?,
         objective: Some(flags.objective).filter(|objective| !objective.is_empty()),
@@ -154,7 +160,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
 
     Ok(Start {
         settings,
-        provider,
+        providers: Registered { config, home },
         frontend,
     })
 }

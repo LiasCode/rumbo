@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::connection::{Connection, Ending, GRACE};
 use crate::provider::{CompleteParams, Completion, Provider, ProviderError};
-use crate::wire::{self, Description, WireBlock, WireMessage};
+use crate::wire::{self, Description, Listing, WireBlock, WireMessage};
 
 /// Is told what a provider writes to its stderr, a line at a time: its
 /// diagnostics, which are for the person.
@@ -113,6 +113,18 @@ impl Process {
     /// nothing of it leaves it empty.
     pub fn config(&self) -> Option<&Value> {
         self.connection.hello().config.as_ref()
+    }
+
+    /// Calls the function `name` of the provider, one of those that list the
+    /// values of something. Nobody is there to talk with it: what it says is
+    /// dropped, and what it asks is declined.
+    pub async fn list(&self, name: &str) -> Result<Vec<Listing>, ProviderError> {
+        let listed: wire::Listed = self
+            .connection
+            .call(wire::INVOKE, &wire::Invoke { name }, &mut |_: &str| {})
+            .await?;
+
+        Ok(listed.values)
     }
 
     /// The system's id of the process.

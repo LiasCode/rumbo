@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, Plugin};
 use crate::error::Error;
 use crate::home::Home;
 
@@ -87,18 +87,9 @@ pub fn brought(
     name: &str,
 ) -> Result<Option<Brought>, Error> {
     for (plugin, added) in &config.plugins {
-        let source = added.as_ref().and_then(|added| added.source.as_deref());
-        let dir = dir(home, plugin, source);
-        let manifest = manifest(&dir).map_err(|why| {
-            Error::said(format!("the plugin {plugin}, in {}: {why}", dir.display()))
-        })?;
+        let (dir, mut programs) = programs(home, kind, plugin, added.as_ref())?;
 
-        let programs = match kind {
-            Kind::Provider => manifest.providers,
-            Kind::Frontend => manifest.frontends,
-        };
-
-        let Some(mut program) = programs.and_then(|mut programs| programs.remove(name)) else {
+        let Some(mut program) = programs.remove(name) else {
             continue;
         };
 
@@ -112,6 +103,40 @@ pub fn brought(
     }
 
     Ok(None)
+}
+
+/// The names of the programs of a kind the plugins bring.
+pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String>, Error> {
+    let mut names = BTreeSet::new();
+
+    for (plugin, added) in &config.plugins {
+        let (_, programs) = programs(home, kind, plugin, added.as_ref())?;
+
+        names.extend(programs.into_keys());
+    }
+
+    Ok(names)
+}
+
+/// Where a plugin is, and the programs of a kind it brings, as its manifest
+/// has them.
+fn programs(
+    home: &Home,
+    kind: Kind,
+    name: &str,
+    added: Option<&Plugin>,
+) -> Result<(PathBuf, BTreeMap<String, Brought>), Error> {
+    let dir = dir(home, name, added.and_then(|added| added.source.as_deref()));
+
+    let manifest = manifest(&dir)
+        .map_err(|why| Error::said(format!("the plugin {name}, in {}: {why}", dir.display())))?;
+
+    let programs = match kind {
+        Kind::Provider => manifest.providers,
+        Kind::Frontend => manifest.frontends,
+    };
+
+    Ok((dir, programs.unwrap_or_default()))
 }
 
 /// Where a plugin is: the directory it was added from, or the copy of its

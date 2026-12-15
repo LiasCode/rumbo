@@ -8,9 +8,9 @@ mod config;
 mod error;
 mod home;
 mod host;
-mod options;
 mod plugins;
 mod programs;
+mod providers;
 mod signals;
 mod start;
 

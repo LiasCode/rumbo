@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rumbo_core::{Block, Message, Role, Stop};
-use rumbo_provider::{CompleteParams, Diagnostics, Pool, Process, Provider, ProviderError, Usage};
+use rumbo_provider::{
+    CompleteParams, Diagnostics, Listing, Pool, Process, Provider, ProviderError, Usage,
+};
 use serde_json::{Value, json};
 
 /// The command of a provider that answers each request it reads with the
@@ -152,6 +154,46 @@ async fn a_process_answers_over_its_stdin_and_stdout() {
 
     assert!(pid > 0);
     assert_eq!(*heard.lock().unwrap(), ["warming up"]);
+}
+
+#[tokio::test]
+async fn a_provider_lists_the_values_of_what_can_be_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let listed = json!({"jsonrpc": "2.0", "id": 2, "result": {"values": [
+        {"value": "small", "label": "Small"},
+        {"value": "big", "description": "thinks for longer"},
+    ]}});
+
+    let refused = json!({"jsonrpc": "2.0", "id": 3, "error": {
+        "code": -32603, "message": "not signed in",
+    }});
+
+    let command = canned(dir.path(), &[hello(1), listed, refused, bye(4)]);
+    let pool = Pool::new(command, None, quiet());
+
+    assert_eq!(
+        pool.list("models").await,
+        Ok(vec![
+            Listing {
+                value: "small".to_string(),
+                label: "Small".to_string(),
+                ..Listing::default()
+            },
+            Listing {
+                value: "big".to_string(),
+                description: "thinks for longer".to_string(),
+                ..Listing::default()
+            },
+        ])
+    );
+
+    assert_eq!(
+        pool.list("models").await,
+        Err(ProviderError::Failed("not signed in".to_string()))
+    );
+
+    pool.close().await;
 }
 
 #[tokio::test]

@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use rumbo_core::CancellationToken;
 use rumbo_plain::Terminal;
-use rumbo_provider::Pool;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::args::Flags;
@@ -129,7 +128,6 @@ pub async fn serve(flags: Flags) -> Result<i32, Error> {
 }
 
 /// Is the host of the front end at the other end of `reader` and `writer`.
-/// The provider is a process of its own, started when it is first needed.
 async fn serve_on<R, W>(
     reader: R,
     writer: W,
@@ -140,12 +138,9 @@ where
     R: AsyncRead + Send + Unpin + 'static,
     W: AsyncWrite + Send + Unpin + 'static,
 {
-    let provider = start.provider;
+    let providers = Arc::new(start.providers);
 
-    rumbo_agent::serve(reader, writer, start.settings, stop, |diagnostics| {
-        Arc::new(Pool::new(provider.command, provider.config, diagnostics))
-    })
-    .await?;
+    rumbo_agent::serve(reader, writer, start.settings, stop, providers).await?;
 
     Ok(())
 }

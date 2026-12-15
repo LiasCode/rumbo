@@ -96,8 +96,8 @@ nothing of what a run does.
 **Connection** (`connection.rs`). The host's end of the protocol with one
 front end. The host speaks first, and says what the front end is attached
 to; from then on the front end asks, and is answered in the order it asked,
-but for what takes long, a run or a description of the provider, which is
-left working while the next request is read. A host has one run at a time.
+but for what takes long, a run or what a provider has to be asked for, which
+is left working while the next request is read. A host has one run at a time.
 When the front end closes the connection, the run in progress is cancelled
 and waited for, and the host's work for that front end is over.
 
@@ -132,7 +132,10 @@ a session, whoever shows it turns into what it shows.
 directory of its own under the user's data: what the session is, and its
 entries, one to a line. A process opens a session for itself alone, and
 only then appends to it; each entry is on the disk before anything depends
-on it.
+on it. What the session is, its title and what it uses, can change; its
+entries cannot. A branch is a new session that starts with a copy of the
+entries of another, so going back to an earlier point never takes anything
+from the session it happened in.
 
 **Entries and transcript** (`entry.rs`, `transcript.rs`). What an entry
 records, and what the entries of a session add up to: the conversation a
@@ -148,7 +151,8 @@ kept.
 **History** (`history.rs`). Tells what a session holds as its runs told it
 while they worked, so a session that is opened again can be shown as if
 every run had been followed. What a person asked in the sessions of a
-directory is told too, so it can be brought back to them.
+directory is told too, so it can be brought back to them; and what a
+session cost, and where a branch of it can start (`summary.rs`).
 
 ## The agent
 
@@ -163,11 +167,19 @@ starts from what the session's entries add up to, with what it was asked
 added to them, or with the note that it goes on; the loop works on that
 with the provider and the tools; and the run's ending is left in the
 session. It answers what the session holds, what was asked in its
-directory, and what the provider offers. A harness is given its provider
-as something that answers and can be described (`source.rs`), so it does
-not know that a provider is a process. The options a request takes are
-laid one over another: those the provider's configuration sets, then those
+directory, and what the provider offers. A harness is given the providers
+there are as things that answer and can be described, by name
+(`source.rs`), so it does not know that a provider is a process, nor where
+its configuration is kept. The options a request takes are laid one over
+another (`options.rs`): those the provider's configuration sets, then those
 chosen for the session, then those a run chooses for itself.
+
+**Functions** (`functions.rs`). What a person can ask of the harness
+itself, whatever the provider: how the session stands, to give it a title
+or make a branch of it, and to change its provider, its model, and its
+options. What is chosen is the session's, which keeps it, and applies to
+the runs that start after it: a run in progress ends with what it started
+with, also when its provider is not the session's any more.
 
 **Followers** (`followers.rs`, `told.rs`). The loop reports to one
 observer, and a run has two that follow it: the recorder of its session
@@ -192,13 +204,13 @@ directory, that holds what somebody set and nothing else. It is the file
 the rumbo written in Go keeps, and this one only reads it. A key rumbo
 does not know is refused, so that a misspelled one is not ignored.
 
-**Programs and plugins** (`programs.rs`, `plugins.rs`). A provider and a
-front end are programs rumbo starts, found by name: the one the user
-registered with its command, or the one a plugin brings, with what the
-user chose for it over what it comes with. A plugin is a directory whose
+**Programs and plugins** (`programs.rs`, `plugins.rs`, `providers.rs`). A
+provider and a front end are programs rumbo starts, found by name: the one
+the user registered with its command, or the one a plugin brings, with what
+the user chose for it over what it comes with. A plugin is a directory whose
 manifest says the programs it brings.
 
-**Start** (`start.rs`, `options.rs`). What a start uses: the session it
+**Start** (`start.rs`). What a start uses: the session it
 continues, its provider with the model and the options chosen, and the
 front end. What is wrong with any of them is said here, before anything
 starts.
