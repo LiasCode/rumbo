@@ -74,6 +74,7 @@ impl Host for Example {
             observer: run.clone(),
             inbox: Some(run.clone()),
             asker: Some(run.clone()),
+            compactor: None,
             max_turns: None,
         };
 

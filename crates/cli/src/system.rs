@@ -2,7 +2,7 @@
 //! one is changed. What a session chooses for itself is kept with it, and
 //! wins there.
 
-use rumbo_agent::{CONFIG_FILE, Limits, Row};
+use rumbo_agent::{CONFIG_FILE, CompactAt, Limits, Row};
 use rumbo_provider::Listing;
 use serde_json::Value;
 
@@ -30,6 +30,8 @@ enum Takes {
     /// the others when a run starts.
     Program(Kind),
     Count,
+    /// A share of something, such as `80%`.
+    Share,
     /// What this rumbo does not do yet: the file can hold it, for the one
     /// written in Go.
     Unused,
@@ -70,9 +72,10 @@ const SETTINGS: [Setting; 6] = [
     },
     Setting {
         name: COMPACT_AT,
-        help: "when a conversation is summarized",
-        unset: "",
-        takes: Takes::Unused,
+        help: "share of the model's context at which the conversation is summarized, such as 80%; \
+               0% for never; 150000 tokens when the provider does not say the context's size",
+        unset: "80%",
+        takes: Takes::Share,
     },
     Setting {
         name: COMPUTER,
@@ -146,6 +149,10 @@ impl Setting {
                 };
             }
 
+            Takes::Share => {
+                compact_at(Some(&Text(written.to_string())))?;
+            }
+
             Takes::Unused => {
                 return Err(Error::said(format!(
                     "this rumbo does not use {} yet, so it does not change it; {CONFIG_FILE} can \
@@ -164,7 +171,30 @@ pub fn limits(system: &System) -> Result<Limits, Error> {
     Ok(Limits {
         max_tokens: Some(count(MAX_TOKENS, system.max_tokens.as_ref())?).filter(|most| *most > 0),
         max_turns: Some(count(MAX_TURNS, system.max_turns.as_ref())?).filter(|most| *most > 0),
+        compact_at: compact_at(system.compact_at.as_ref())?,
     })
+}
+
+/// Reads when a conversation is summarized: a share of the model's context,
+/// where `0%` is never.
+fn compact_at(written: Option<&Text>) -> Result<CompactAt, Error> {
+    let Some(Text(written)) = written else {
+        return Ok(CompactAt::default());
+    };
+
+    let share = written
+        .strip_suffix('%')
+        .and_then(|share| share.parse::<u8>().ok())
+        .filter(|share| *share <= 100);
+
+    match share {
+        Some(0) => Ok(CompactAt::Never),
+        Some(share) => Ok(CompactAt::Share(share)),
+        None => Err(Error::said(format!(
+            "the setting {COMPACT_AT} must be a share of the model's context between 0% and 100%, \
+             such as 80%, or 0% for never, got {written:?}"
+        ))),
+    }
 }
 
 /// Reads a setting that counts something, which is zero when it is not set.
@@ -251,7 +281,7 @@ pub fn changes(config: &Config, home: &Home) -> Result<Vec<Listing>, Error> {
                 }
             }
 
-            Takes::Count => {
+            Takes::Count | Takes::Share => {
                 let about = match set {
                     Some(set) => format!("in force: {set}; {back}; {help}"),
                     None => help.to_string(),

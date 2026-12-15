@@ -5,9 +5,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
 use rumbo_core::{
-    Asker, Block, CancellationToken, Conversation, Event, INTERRUPTED, Image, Inbox, Loop, Message,
-    Model, ModelError, Observer, OnText, Output, Request, Response, Role, RunError, Said, Stop,
-    Tool, ToolCall, ToolDef, ToolError, ToolResult, Work,
+    Asker, Block, CancellationToken, Compactor, Conversation, Event, INTERRUPTED, Image, Inbox,
+    Loop, Message, Model, ModelError, Observer, OnText, Output, Request, Response, Role, RunError,
+    Said, Stop, Tool, ToolCall, ToolDef, ToolError, ToolResult, Work,
 };
 use serde_json::json;
 
@@ -262,6 +262,7 @@ fn run_of(model: Script, objective: &str) -> Run {
         observer: seen.clone(),
         inbox: Some(model.inbox.clone()),
         asker: None,
+        compactor: None,
         max_turns: None,
     };
 
@@ -322,6 +323,75 @@ async fn a_call_reaches_the_person_and_shows_the_model_pictures() {
         run.model.requests()[1].last().unwrap().content,
         [result("1", "there is nobody to ask", true)]
     );
+}
+
+/// Leaves of a conversation only what the user said last, when a request
+/// with it failed.
+#[derive(Default)]
+struct Shorter {
+    looked: Mutex<usize>,
+    said: Mutex<Vec<Vec<Said>>>,
+}
+
+#[async_trait]
+impl Compactor for Shorter {
+    async fn compact(&self, _conversation: &mut Conversation) -> Result<(), ModelError> {
+        *self.looked.lock().unwrap() += 1;
+
+        Ok(())
+    }
+
+    async fn recover(
+        &self,
+        conversation: &mut Conversation,
+        _error: &ModelError,
+        said: &[Said],
+    ) -> Result<bool, ModelError> {
+        self.said.lock().unwrap().push(said.to_vec());
+
+        *conversation = Conversation::new();
+        conversation.say("[a summary]");
+
+        for said in said {
+            conversation.say(said.clone());
+        }
+
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_does_not_fit_is_sent_again_shorter_once() {
+    // The script fails once it has nothing left to answer, which is every
+    // request from the third on.
+    let model = Script::new(vec![
+        ended(vec![call("1", "read", json!({"path": "a.txt"}))]),
+        ended(vec![text("Done.")]),
+    ]);
+
+    model.steers.lock().unwrap().push((2, "and b.txt"));
+
+    let mut run = run_of(model, "read a.txt");
+    let shorter = Arc::new(Shorter::default());
+
+    run.agent_loop.compactor = Some(shorter.clone());
+
+    let ended = run
+        .agent_loop
+        .run(&mut run.conversation, &CancellationToken::new())
+        .await;
+
+    assert!(matches!(ended, Err(RunError::Model(_))), "{ended:?}");
+
+    let requests = run.model.requests();
+
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[3],
+        [user(vec![text("[a summary]"), text("and b.txt")])]
+    );
+    assert_eq!(*shorter.looked.lock().unwrap(), 4);
+    assert_eq!(*shorter.said.lock().unwrap(), [[Said::from("and b.txt")]]);
 }
 
 #[tokio::test]

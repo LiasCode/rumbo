@@ -5,7 +5,7 @@
 //! knows nothing of where a conversation is kept, of which model answers or
 //! how it is reached, or of who follows the work: those are the layers built
 //! on it, which reach the loop through [`Model`], [`Observer`],
-//! [`Inbox`], and [`Asker`].
+//! [`Inbox`], [`Asker`], and [`Compactor`].
 
 mod agent_loop;
 mod conversation;
@@ -15,7 +15,7 @@ mod prompt;
 mod tool;
 pub mod tools;
 
-pub use agent_loop::{Asker, Event, Inbox, Loop, Observer, RunError};
+pub use agent_loop::{Asker, Compactor, Event, Inbox, Loop, Observer, RunError};
 pub use conversation::{Conversation, INTERRUPTED, Said};
 pub use message::{Block, Image, Message, Role, ToolCall, ToolResult};
 pub use model::{Model, ModelError, OnText, Request, Response, Stop};

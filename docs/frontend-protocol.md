@@ -21,13 +21,11 @@ rumbo has `plain`, which a start uses when no other is chosen, and not
 `tui`; `plain` is part of the program, so there is no `rumbo attach`. The
 host does not say what its processes use, so `processes` is not found.
 It starts no extensions, so an `invoke` of one is an error. It has no
-ambient context, and it does not summarize a conversation, so it sends no
-`context` events, though a history tells the context and the summaries a
-session already holds. And of the [functions of the host](#functions-of-the-host) it
-has those of the system but `processes`, those of the session but `skills`
-and `compact`, and those of the providers, and none of the extensions.
-`system-set` refuses `compact_at` and `computer`, which it does nothing with
-yet, and `config` says so of them.
+ambient context, though a history tells the one a session already holds.
+And of the [functions of the host](#functions-of-the-host) it has those of the system but `processes`, those of the session but `skills`,
+and those of the providers, and none of the extensions.
+`system-set` refuses `computer`, which it does nothing with yet, and
+`config` says so of it.
 
 ## Transport
 

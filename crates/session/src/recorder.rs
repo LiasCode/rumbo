@@ -62,6 +62,17 @@ impl Recorder {
         }
     }
 
+    /// What a person is told of a request that cost `usage` when it did not
+    /// read all that the one before left in the provider's cache. It is
+    /// asked before the answer is recorded.
+    pub fn missed(&self, usage: Usage) -> Option<String> {
+        let state = self.session.state().ok()?;
+
+        state
+            .cache
+            .miss(&self.stamp.provider, &self.stamp.model, usage)
+    }
+
     /// Why the run could not be recorded, when it could not, once.
     pub fn failed(&self) -> Option<SessionError> {
         self.state().failed.take()

@@ -8,6 +8,7 @@
 //! host: the one it is told to continue, or a new one, which its first run
 //! makes.
 
+mod compaction;
 mod configuration;
 mod followers;
 mod functions;
@@ -17,6 +18,6 @@ mod providers;
 mod source;
 mod told;
 
-pub use configuration::{CONFIG_FILE, Change, Configuration, Limits, Row, Section, Set};
+pub use configuration::{CONFIG_FILE, Change, CompactAt, Configuration, Limits, Row, Section, Set};
 pub use harness::{Error, Settings, serve};
 pub use source::Source;

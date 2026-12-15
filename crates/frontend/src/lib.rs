@@ -15,12 +15,14 @@ mod host;
 mod os;
 mod process;
 mod run;
+mod teller;
 mod wire;
 
 pub use connection::{Connection, FrontendError, Handle};
 pub use host::{Finished, Host, Invocation, Owner, Work};
 pub use process::{Ends, Process, start};
 pub use run::Run;
+pub use teller::Teller;
 pub use wire::{
     Attached, Described, History, HostResult, Item, Past, RunParams, SOURCE_HOST, SOURCE_PROVIDER,
     State, Status, VERSION,

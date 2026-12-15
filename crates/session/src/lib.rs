@@ -26,4 +26,4 @@ pub use rumbo_core::Said;
 pub use session::{Ending, Session};
 pub use store::{Info, New, SessionError, Store};
 pub use summary::{Point, Summary, points, summarize};
-pub use transcript::{RESUMED, State, build};
+pub use transcript::{Cache, RESUMED, State, build};

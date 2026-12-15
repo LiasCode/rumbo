@@ -32,8 +32,10 @@ rejected.
 the tool calls in the answer, and repeats until the model stops calling
 tools. Before each request it adds what the user said to the run meanwhile,
 from its `Inbox`. Around that it continues answers cut by the limit on their
-length, and stops at once when it is cancelled. It reports what happens to
-an `Observer`, as events.
+length, and stops at once when it is cancelled. Before a request that may
+not fit in the model's context, and after one that did not, it lets a
+`Compactor` replace the conversation with a shorter one. It reports what
+happens to an `Observer`, as events.
 
 **Model** (`model.rs`). What answers a conversation with its next message.
 It is all the loop knows of a model: a request goes in, with the system
@@ -114,7 +116,9 @@ what the loop reports to and hears from: the loop's `Observer`, its `Inbox`,
 and its `Asker`, and the provider layer's `Listener`. What they tell it becomes
 events that name the run. What the front end tells the run waits there
 until the loop takes it, and is answered once the model was told, so a
-front end knows whether its words arrived.
+front end knows whether its words arrived. What the host has to say of a
+session besides, such as that its conversation was summarized, goes through
+a `Teller` (`teller.rs`), in a run or out of one.
 
 **Host** (`host.rs`). What the layer needs from what is built on it: the
 work of a run, what the provider offers, and the functions of the host,
@@ -182,6 +186,12 @@ is a process, nor where anything chosen is kept. It asks each time, so what
 is changed applies to the run after it. The options a request takes are laid
 one over another (`options.rs`): those the provider's configuration sets,
 then those chosen for the session, then those a run chooses for itself.
+
+**Compaction** (`compaction.rs`). What keeps a conversation within the
+model's context: the loop's `Compactor`. When the context is nearly full
+the model is asked to summarize the conversation, through the same request
+as any other, and the summary takes its place, as an entry of the session.
+A person can ask for it, too.
 
 **Functions** (`functions.rs`, `providers.rs`). What a person can ask of the
 harness itself, whatever the provider: how the session stands, to give it a
@@ -309,7 +319,9 @@ model must be in the conversation first.
 **Each request extends the one before.** The system prompt is constant, the
 tools are declared in an order that does not change, and the conversation
 only grows at its end. That is what lets whoever answers keep the start of
-a request from one to the next.
+a request from one to the next. A compaction is the one exception: the
+conversation starts over from the summary, and grows from there. When a
+provider reads less from its cache than it should have, the person is told.
 
 **Everything added to the conversation is reported.** Each message of the
 model, each result of a tool, and each thing the user or the harness told

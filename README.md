@@ -83,7 +83,6 @@ you, without asking and without a sandbox.
   `sessions`, `config`, `system`, `provider`, `frontend`, `plugin`, `log`,
   `request`, and the rest. The file is edited by hand, or from a front end.
 - Extensions, skills, the `computer` tool, and your instructions.
-- Summarizing a conversation that got long: `compact_at` is not read.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

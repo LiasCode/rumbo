@@ -29,6 +29,19 @@ struct Canned {
     held: AtomicUsize,
     asked: Notify,
     go: Notify,
+    /// What each request costs, when it is not the usual.
+    usage: Mutex<Option<Usage>>,
+    /// How many of the requests that come next do not fit, besides those
+    /// for a summary.
+    overflowing: AtomicUsize,
+}
+
+/// Takes one from `left`, and says whether there was any.
+fn one_of(left: &AtomicUsize) -> bool {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    })
+    .is_ok()
 }
 
 #[async_trait]
@@ -38,14 +51,7 @@ impl Provider for Canned {
         params: CompleteParams<'_>,
         on_text: &mut OnText<'_>,
     ) -> Result<Completion, ProviderError> {
-        let hold = self
-            .held
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
-                held.checked_sub(1)
-            })
-            .is_ok();
-
-        if hold {
+        if one_of(&self.held) {
             self.asked.notify_one();
             self.go.notified().await;
         }
@@ -55,6 +61,12 @@ impl Provider for Canned {
             _ => "",
         };
 
+        let summary = last.contains("inside <summary></summary> tags");
+
+        if !summary && one_of(&self.overflowing) {
+            return Err(ProviderError::Overflow("too long".to_string()));
+        }
+
         let text = format!(
             "{} {} heard {} messages, last: {last}",
             params.model,
@@ -62,17 +74,26 @@ impl Provider for Canned {
             params.messages.len()
         );
 
+        let text = if summary {
+            format!(
+                "Here: <summary> {} messages </summary>",
+                params.messages.len()
+            )
+        } else {
+            text
+        };
+
         on_text(&text);
 
         Ok(Completion {
             content: vec![Block::text(text)],
             stop: Stop::End,
-            usage: Usage {
+            usage: self.usage.lock().unwrap().unwrap_or(Usage {
                 input: 10,
                 output: 5,
                 cache_read: 0,
                 cache_write: 0,
-            },
+            }),
             context_window: Some(200_000),
         })
     }
@@ -522,6 +543,7 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
             "use",
             "session-set",
             "session-values",
+            "compact",
             "providers",
             "provider-models",
             "provider-show",
@@ -1157,12 +1179,215 @@ async fn a_session_says_how_it_is_and_takes_a_title() {
 
     assert!(
         said.ends_with(&format!(
-            "session: {id} (the flaky test)\ncontext: 15 tokens of 200000, 0%\n\
+            "session: {id} (the flaky test)\ncontext: 15 tokens of 200000, 0%; summarized at 160000\n\
              spent: 1 requests, 10 input tokens, 0 read from cache, 5 output\n\
              from the cache: 0% of all input"
         )),
         "{said}"
     );
+
+    front.close().await;
+}
+
+/// The text of every event of a kind.
+fn texts(events: &[Value], kind: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind)
+        .map(|event| event["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_conversation_that_fills_the_context_is_replaced_by_a_summary() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    *front.provider.usage.lock().unwrap() = Some(Usage {
+        input: 1_000,
+        output: 1_000,
+        cache_read: 100_000,
+        cache_write: 60_000,
+    });
+
+    front.ask(1, "run", json!({"objective": "go"})).await;
+
+    let (answer, events) = front.ask(2, "run", json!({"objective": "go on"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    assert_eq!(answer["result"]["status"], "done");
+
+    // The summary misses what the first request wrote in the cache, and the
+    // request after it starts over, so it misses nothing.
+    assert_eq!(
+        texts(&events, "log"),
+        [
+            "the context reached 162000 tokens, over the limit of 160000; summarizing the conversation to free it",
+            "cache miss: the provider read 100000 of the 160000 tokens the previous request left in its cache; the other 60000 counted as new input",
+        ]
+    );
+
+    let turns: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "turn")
+        .collect();
+
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].get("context"), None);
+    assert_eq!(turns[0]["run"], 2);
+    assert_eq!(turns[1]["context"], 162_000);
+
+    let heard = texts(&events, "text");
+
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].contains("heard 1 messages"), "{heard:?}");
+    assert!(
+        heard[0].contains("<summary>\n3 messages\n</summary>\n\nThe objective is still:\ngo on\n"),
+        "{heard:?}"
+    );
+
+    assert_eq!(
+        kinds(data.path(), &id),
+        [
+            "system",
+            "user",
+            "assistant",
+            "done",
+            "user",
+            "compaction",
+            "assistant",
+            "done"
+        ]
+    );
+
+    // The history tells the same: the summary, and what it missed.
+    let (history, _) = front.ask(3, "history", json!({})).await;
+    let told = texts(history["result"]["events"].as_array().unwrap(), "log");
+
+    assert_eq!(told.len(), 2);
+    assert!(told[1].starts_with("cache miss"));
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn a_request_that_does_not_fit_is_sent_again_after_a_summary() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    front.ask(1, "run", json!({"objective": "go"})).await;
+    front.provider.overflowing.store(1, Ordering::SeqCst);
+
+    let (answer, events) = front.ask(2, "run", json!({"objective": "go on"})).await;
+
+    assert_eq!(answer["result"]["status"], "done");
+    assert!(texts(&events, "log")[0].starts_with("the request did not fit"));
+
+    // The last step is left out of the summary, and the model is told so.
+    let heard = &texts(&events, "text")[0];
+
+    assert!(
+        heard.contains("<summary>\n1 messages\n</summary>"),
+        "{heard}"
+    );
+    assert!(
+        heard.contains("The last step is not in the summary"),
+        "{heard}"
+    );
+
+    // What does not fit even then ends the run, which says why.
+    front.provider.overflowing.store(2, Ordering::SeqCst);
+
+    let (answer, _) = front.ask(3, "run", json!({"objective": "more"})).await;
+
+    assert_eq!(answer["result"]["status"], "failed");
+
+    front.close().await;
+
+    // So does what does not fit from the start.
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    front.provider.overflowing.store(1, Ordering::SeqCst);
+
+    let (answer, _) = front.ask(1, "run", json!({"objective": "go"})).await;
+
+    assert!(
+        answer["result"]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("the request does not fit in the model's context even at its start")
+    );
+
+    front.close().await;
+}
+
+#[tokio::test]
+async fn a_person_has_the_conversation_summarized_when_no_run_works() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    assert_eq!(
+        front.call(1, "compact", json!({})).await,
+        Err("there is no session to compact yet".to_string())
+    );
+
+    let (answer, _) = front.ask(2, "run", json!({"objective": "go"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    // While it is written no run starts, and it can be given up.
+    front.provider.held.store(2, Ordering::SeqCst);
+    front
+        .send(json!({"id": 3, "method": "invoke", "params": {"target": "host", "name": "compact"}}))
+        .await;
+    soon(front.provider.asked.notified()).await;
+
+    let (refused, _) = front.ask(4, "run", json!({"objective": "go on"})).await;
+
+    assert_eq!(
+        refused["error"]["message"],
+        "the session is busy with a compaction; send the task when that ends"
+    );
+
+    front
+        .send(json!({"method": "cancel", "params": {"invoke": 3}}))
+        .await;
+
+    let (given_up, _) = front.until(3).await;
+
+    assert_eq!(given_up["error"]["message"], "cancelled before it finished");
+
+    // Nor is it written while a run works.
+    front
+        .send(json!({"id": 5, "method": "run", "params": {"objective": "go on"}}))
+        .await;
+    soon(front.provider.asked.notified()).await;
+
+    assert_eq!(
+        front.call(6, "compact", json!({})).await,
+        Err("the session is busy with a run; compact it when that ends".to_string())
+    );
+
+    front.provider.go.notify_one();
+    front.until(5).await;
+
+    let params = json!({"target": "host", "name": "compact"});
+    let (answer, events) = front.ask(7, "invoke", params).await;
+
+    assert_eq!(
+        answer["result"]["text"],
+        "the conversation, 15 tokens, was replaced by a summary"
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (&events[0]["type"], &events[0]["session"]),
+        (&json!("turn"), &json!(id))
+    );
+    assert_eq!(events[0].get("run"), None);
+
+    // The next task goes on from the summary.
+    let (_, events) = front.ask(8, "run", json!({"objective": "more"})).await;
+
+    assert!(texts(&events, "text")[0].contains("heard 1 messages, last: more"));
 
     front.close().await;
 }

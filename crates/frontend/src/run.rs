@@ -8,6 +8,7 @@ use rumbo_provider::{Listener, Report};
 
 use crate::connection::Outbox;
 use crate::dialog::Questions;
+use crate::teller::Teller;
 use crate::wire;
 
 const ENDED: &str = "the run ended before this reached the model; send it as a new task";
@@ -76,6 +77,11 @@ impl Run {
     /// run that starts a session learns it only once the session is made.
     pub fn attach(&self, session: &str) {
         self.state().session = Some(session.to_string());
+    }
+
+    /// Tells what the host does on its own for the run, in `session`.
+    pub fn teller(&self, session: &str) -> Teller {
+        Teller::new(self.outbox.clone(), Some(self.id), session)
     }
 
     /// Keeps what the front end told the run until the loop takes it.

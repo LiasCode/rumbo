@@ -8,7 +8,7 @@ use rumbo_provider::Usage;
 
 use crate::entry::{Entry, NoteKind, Record};
 use crate::session::Ending;
-use crate::transcript::RESUMED;
+use crate::transcript::{Cache, RESUMED};
 
 /// What a history says where the conversation was replaced by a summary.
 pub const COMPACTED: &str = "the conversation was summarized to free the model's context";
@@ -74,6 +74,9 @@ struct History {
     /// When the entries a run is prepared with began, the system prompt and
     /// the context, which come before what starts it.
     prepared: Option<SystemTime>,
+    /// What the last request left in the provider's cache, to tell those
+    /// that missed it as a run does.
+    cache: Cache,
 }
 
 impl History {
@@ -85,8 +88,10 @@ impl History {
         self.clock(entry);
 
         match &entry.record {
-            // Instructions to the model, which runs do not show either.
-            Record::System(_) | Record::Harness(_) => {}
+            // Instructions to the model, which runs do not show either. A
+            // system prompt changes the start the cache held.
+            Record::System(_) => self.cache = Cache::default(),
+            Record::Harness(_) => {}
 
             Record::Context(context) => self.told.push(Told::Context {
                 sections: context
@@ -116,6 +121,9 @@ impl History {
                     context: usage.input + usage.cache_read + usage.cache_write + usage.output,
                     window: assistant.window,
                 });
+
+                self.missed(&assistant.provider, &assistant.model, usage);
+                self.cache = Cache::left(&assistant.provider, &assistant.model, usage);
             }
 
             Record::ToolResult(outcome) => {
@@ -166,7 +174,19 @@ impl History {
                     context: 0,
                     window: None,
                 });
+
+                self.missed(&compaction.provider, &compaction.model, compaction.usage);
+
+                // The next request starts over from the summary.
+                self.cache = Cache::default();
             }
+        }
+    }
+
+    /// Tells a request that did not read all its provider's cache held.
+    fn missed(&mut self, provider: &str, model: &str, usage: Usage) {
+        if let Some(miss) = self.cache.miss(provider, model, usage) {
+            self.told.push(Told::Log(miss));
         }
     }
 

@@ -78,9 +78,12 @@ interrupted, and goes on with the same objective.
 as it is or as it was before something the person asked. The other is left
 as it is.
 
-**Compaction.** An entry that replaces everything the model saw before it
-with a summary. This rumbo reads the ones a session holds and does not
-write them yet.
+**Compaction.** To replace everything the model saw with a summary of it,
+which the model itself writes, when the context is nearly full or the
+person asks. The session keeps it as an entry, and all that was before it.
+
+**Cache miss.** A request that read less from the provider's cache than
+the ones before it had left there, so the same tokens were paid for again.
 
 **History.** What a session holds, told as its runs told it while they
 worked.

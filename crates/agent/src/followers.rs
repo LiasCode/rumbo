@@ -27,5 +27,12 @@ impl Listener for Followers {
     fn report(&self, report: Report<'_>) {
         self.recorder.report(report);
         self.run.report(report);
+
+        // What a request did not read from the cache costs as new input.
+        if let Report::Answered { usage, .. } = report
+            && let Some(miss) = self.recorder.missed(usage)
+        {
+            self.run.event(Event::Notice(&miss));
+        }
     }
 }

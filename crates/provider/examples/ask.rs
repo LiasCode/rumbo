@@ -101,6 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         observer: Arc::new(Print),
         inbox: None,
         asker: None,
+        compactor: None,
         max_turns: None,
     };
 

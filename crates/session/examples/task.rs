@@ -123,6 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         observer: followers.clone(),
         inbox: None,
         asker: None,
+        compactor: None,
         max_turns: None,
     };
 

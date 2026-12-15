@@ -74,6 +74,25 @@ pub trait Asker: Send + Sync {
     async fn ask(&self, call: &ToolCall, question: &str, secret: bool) -> Result<String, String>;
 }
 
+/// Replaces a conversation the model has no room for with a shorter one that
+/// says the same. The loop knows when to look, and not how it is done.
+#[async_trait]
+pub trait Compactor: Send + Sync {
+    /// Replaces the conversation when it is about to fill what the model
+    /// holds. It is called before every request.
+    async fn compact(&self, conversation: &mut Conversation) -> Result<(), ModelError>;
+
+    /// Replaces the conversation when `error` says that the request with it
+    /// did not fit, and says whether it did. `said` is what the user said
+    /// since the model last answered, which the new one has to hold whole.
+    async fn recover(
+        &self,
+        conversation: &mut Conversation,
+        error: &ModelError,
+        said: &[Said],
+    ) -> Result<bool, ModelError>;
+}
+
 /// Why a run ended without the model finishing.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -89,6 +108,9 @@ pub enum RunError {
     NothingToAnswer,
     #[error(transparent)]
     Model(ModelError),
+    /// The conversation had to be replaced by a shorter one, and was not.
+    #[error(transparent)]
+    Compaction(ModelError),
 }
 
 /// The loop of the harness, with everything a run needs. Each dependency is
@@ -106,6 +128,9 @@ pub struct Loop {
     pub inbox: Option<Arc<dyn Inbox>>,
     /// How a call asks the person something, when there is one to ask.
     pub asker: Option<Arc<dyn Asker>>,
+    /// What keeps the conversation within what the model holds. Without it
+    /// a request that does not fit ends the run.
+    pub compactor: Option<Arc<dyn Compactor>>,
     /// Ends a run that keeps going. `None` means no limit.
     pub max_turns: Option<usize>,
 }
@@ -124,6 +149,11 @@ impl Loop {
         let mut cuts = 0;
         let mut turns = 0;
 
+        // What the user said since the model last answered, and whether the
+        // last request did not fit.
+        let mut said = Vec::new();
+        let mut overflowed = false;
+
         // A run that was stopped in the middle of its calls left them open.
         conversation.interrupt();
 
@@ -136,13 +166,29 @@ impl Loop {
                 return Err(RunError::TurnLimit(limit));
             }
 
-            self.listen(conversation);
+            said.extend(self.listen(conversation));
 
             if !conversation.awaits_answer() {
                 return Err(RunError::NothingToAnswer);
             }
 
-            let response = self.turn(conversation, &tools, cancel).await?;
+            self.compact(conversation, cancel).await?;
+
+            let response = match self.turn(conversation, &tools, cancel).await {
+                // One that did not fit is sent again once, shorter. A second
+                // in a row means that even the shorter one is too much.
+                Err(RunError::Model(error)) if !overflowed => {
+                    self.recover(conversation, error, &said, cancel).await?;
+                    overflowed = true;
+
+                    continue;
+                }
+
+                answer => answer?,
+            };
+
+            overflowed = false;
+            said.clear();
 
             let calls: Vec<ToolCall> = response
                 .content
@@ -179,17 +225,63 @@ impl Loop {
 
             // The model is done, unless the user said something it has not
             // read.
-            if !self.listen(conversation) {
+            said = self.listen(conversation);
+
+            if said.is_empty() {
                 return Ok(());
             }
         }
     }
 
+    /// Makes room for the next request when the conversation is about to
+    /// fill what the model holds.
+    async fn compact(
+        &self,
+        conversation: &mut Conversation,
+        cancel: &CancellationToken,
+    ) -> Result<(), RunError> {
+        let Some(compactor) = &self.compactor else {
+            return Ok(());
+        };
+
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(RunError::Cancelled),
+            done = compactor.compact(conversation) => done.map_err(RunError::Compaction),
+        }
+    }
+
+    /// Makes room after a request that failed because it did not fit. Any
+    /// other failure is the run's.
+    async fn recover(
+        &self,
+        conversation: &mut Conversation,
+        error: ModelError,
+        said: &[Said],
+        cancel: &CancellationToken,
+    ) -> Result<(), RunError> {
+        let Some(compactor) = &self.compactor else {
+            return Err(RunError::Model(error));
+        };
+
+        let recovered = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(RunError::Cancelled),
+            recovered = compactor.recover(conversation, &error, said) => recovered,
+        };
+
+        match recovered {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(RunError::Model(error)),
+            Err(error) => Err(RunError::Compaction(error)),
+        }
+    }
+
     /// Adds what the user told the run since the loop last looked, so the
-    /// model reads it in its next request. It says whether there was any.
-    fn listen(&self, conversation: &mut Conversation) -> bool {
+    /// model reads it in its next request, and returns it.
+    fn listen(&self, conversation: &mut Conversation) -> Vec<Said> {
         let Some(inbox) = &self.inbox else {
-            return false;
+            return Vec::new();
         };
 
         let said = inbox.take();
@@ -199,7 +291,7 @@ impl Loop {
             self.observer.event(Event::Steered(said));
         }
 
-        !said.is_empty()
+        said
     }
 
     /// Sends the conversation to the model and adds its answer.

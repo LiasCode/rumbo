@@ -160,6 +160,7 @@ async fn run(
         }),
         inbox: None,
         asker: None,
+        compactor: None,
         max_turns: None,
     };
 
@@ -717,12 +718,15 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
     let told = history(&entries);
 
     assert!(matches!(
-        &told[told.len() - 3..],
+        &told[told.len() - 4..],
         [
             Told::Turn { .. },
+            Told::Log(miss),
             Told::ToolStarted { args, .. },
             Told::Ended { ending: Ending::Failed(why), took: Some(_) },
         ] if args == r#"{"wait": true}"# && why == "the disk is full"
+            // Each request wrote 20 tokens that the next one did not read.
+            && miss.starts_with("cache miss: the provider read 100 of the 120 tokens")
     ));
 }
 

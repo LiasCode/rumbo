@@ -473,6 +473,7 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
 
     for (name, params) in [
         ("system-set", json!({"change": "max_tokens=700"})),
+        ("system-set", json!({"change": "compact_at=70%"})),
         (
             "provider-set",
             json!({"provider": "canned", "change": "effort=high"}),
@@ -501,7 +502,10 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
     // Only what was changed is different, and what did not work is not
     // there.
     let changed = begun
-        .replace("  computer: on\n", "  computer: on\n  max_tokens: 700\n")
+        .replace(
+            "  computer: on\n",
+            "  computer: on\n  max_tokens: 700\n  compact_at: \"70%\"\n",
+        )
         .replace(
             "    model: small\n",
             "    model: big\n    config:\n      effort: high\n",
@@ -560,6 +564,12 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
         ),
         (
             "system-set",
+            json!({"change": "compact_at=120%"}),
+            "the setting compact_at must be a share of the model's context between 0% and 100%, \
+             such as 80%, or 0% for never, got \"120%\"",
+        ),
+        (
+            "system-set",
             json!({"change": "computer=off"}),
             "this rumbo does not use computer yet, so it does not change it; config.yaml can \
              hold it for one that does",
@@ -593,6 +603,7 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
 
     for (name, params) in [
         ("system-set", json!({"change": "max_tokens="})),
+        ("system-set", json!({"change": "compact_at="})),
         (
             "provider-set",
             json!({"provider": "canned", "change": "effort="}),

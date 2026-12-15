@@ -4,6 +4,8 @@
 
 use rumbo_core::{Block, Conversation, INTERRUPTED, Message, Role, Said, ToolResult};
 
+use rumbo_provider::Usage;
+
 use crate::entry::{Context, Entry, NoteKind, Record, Section, System};
 
 /// What the harness tells the model where a run that did not finish is
@@ -26,6 +28,50 @@ pub struct State {
     pub tokens: u64,
     /// How many tokens the model's context holds, when a provider has said.
     pub window: Option<u64>,
+    /// The ambient context in force, in the order it first appeared.
+    pub sections: Vec<Section>,
+    /// What the last request left in the provider's cache.
+    pub cache: Cache,
+}
+
+/// What a request left in its provider's cache, as the provider counted it:
+/// the tokens it read from the cache and those it wrote there. The next
+/// request starts with all of them, so a provider that kept them reads them
+/// all. A compaction or a new system prompt changes that start, and leaves
+/// nothing to read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cache {
+    provider: String,
+    model: String,
+    tokens: u64,
+}
+
+impl Cache {
+    /// What a request that `provider` and `model` answered leaves.
+    pub(crate) fn left(provider: &str, model: &str, usage: Usage) -> Self {
+        Self {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            tokens: usage.cache_read + usage.cache_write,
+        }
+    }
+
+    /// Says how much of what the cache held the next request, which cost
+    /// `usage`, did not read, or nothing when it read all of it. Another
+    /// provider or model has a cache of its own, which held nothing for it.
+    pub fn miss(&self, provider: &str, model: &str, usage: Usage) -> Option<String> {
+        if provider != self.provider || model != self.model || usage.cache_read >= self.tokens {
+            return None;
+        }
+
+        Some(format!(
+            "cache miss: the provider read {} of the {} tokens the previous request left in its \
+             cache; the other {} counted as new input",
+            usage.cache_read,
+            self.tokens,
+            self.tokens - usage.cache_read
+        ))
+    }
 }
 
 /// Replays entries into what they add up to.
@@ -45,6 +91,8 @@ pub fn build(entries: &[Entry]) -> State {
         unfinished: builder.unfinished,
         tokens: builder.tokens,
         window: builder.window,
+        sections: builder.sections,
+        cache: builder.cache,
     }
 }
 
@@ -61,6 +109,7 @@ struct Builder {
     /// The ambient sections in force, in the order they first appeared, so
     /// telling them all again is always the same text.
     sections: Vec<Section>,
+    cache: Cache,
 }
 
 impl Builder {
@@ -76,6 +125,7 @@ impl Builder {
                 }
 
                 self.system = system.clone();
+                self.cache = Cache::default();
             }
 
             // The conversation starts over: the ambient context the model
@@ -84,6 +134,7 @@ impl Builder {
                 self.messages.clear();
                 self.pending.clear();
                 self.tokens = 0;
+                self.cache = Cache::default();
 
                 if !self.sections.is_empty() {
                     self.text(render(&self.sections));
@@ -130,6 +181,8 @@ impl Builder {
                 self.pending = message.calls().map(|call| call.id.clone()).collect();
                 self.messages.push(message);
                 self.tokens = usage.input + usage.cache_read + usage.cache_write + usage.output;
+
+                self.cache = Cache::left(&assistant.provider, &assistant.model, usage);
 
                 if assistant.window.is_some() {
                     self.window = assistant.window;

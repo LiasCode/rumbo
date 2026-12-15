@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 use crate::dialog::{Questions, Talk};
 use crate::host::{Finished, Host, Invocation, Owner};
 use crate::run::Run;
+use crate::teller::Teller;
 use crate::wire::{self, Attached, VERSION};
 
 /// The id of the request that opens the connection. The questions the host
@@ -78,6 +79,11 @@ impl Handle {
             source: Some(source),
             ..wire::Event::default()
         });
+    }
+
+    /// Tells what a function of the host does in `session` while it works.
+    pub fn teller(&self, session: &str) -> Teller {
+        Teller::new(self.shared.outbox.clone(), None, session)
     }
 
     /// Ends the connection once the request in hand is answered, which

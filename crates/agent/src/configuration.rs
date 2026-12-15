@@ -111,6 +111,41 @@ pub struct Limits {
     pub max_tokens: Option<u32>,
     /// Ends a run that keeps going. `None` means no limit.
     pub max_turns: Option<usize>,
+    /// When the conversation is replaced by a summary of it.
+    pub compact_at: CompactAt,
+}
+
+/// The size a conversation is summarized at when the provider does not say
+/// how large the model's context is.
+const UNSIZED: u64 = 150_000;
+
+/// How much of the model's context a conversation takes before it is
+/// replaced by a summary. The rest is room for the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactAt {
+    Never,
+    /// In percent.
+    Share(u8),
+}
+
+impl Default for CompactAt {
+    fn default() -> Self {
+        Self::Share(80)
+    }
+}
+
+impl CompactAt {
+    /// How many tokens that is of a context that holds `window`, when the
+    /// provider said. Nothing is never.
+    pub fn limit(self, window: Option<u64>) -> Option<u64> {
+        match (self, window) {
+            (Self::Never, _) => None,
+            (Self::Share(share), Some(window)) if window > 0 => {
+                Some(window * u64::from(share) / 100)
+            }
+            (Self::Share(_), _) => Some(UNSIZED),
+        }
+    }
 }
 
 /// A part of what is chosen, as a person is shown it.

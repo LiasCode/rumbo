@@ -1,6 +1,6 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -10,12 +10,13 @@ use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
     Invocation, Owner, Run, RunParams, SOURCE_PROVIDER, State, Work,
 };
-use rumbo_provider::{Diagnostics, Dialog, ProviderModel, RETRY_WAITS};
+use rumbo_provider::{Diagnostics, Dialog, ProviderError, ProviderModel, RETRY_WAITS};
 use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, System, history};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::compaction::Summarizer;
 use crate::configuration::Configuration;
 use crate::followers::Followers;
 use crate::functions::{self, words};
@@ -172,7 +173,7 @@ where
             chosen,
             sources: HashMap::new(),
         }),
-        working: Arc::default(),
+        busy: Arc::default(),
         setting: tokio::sync::Mutex::default(),
         system: System {
             text: SYSTEM_PROMPT.to_string(),
@@ -205,8 +206,8 @@ pub(crate) struct Harness {
     /// Where what the providers write to their stderr goes.
     pub diagnostics: Diagnostics,
     now: Mutex<Now>,
-    /// Whether a run is in progress.
-    pub working: Arc<AtomicBool>,
+    /// What works in the session, which is one thing at a time.
+    busy: Arc<Mutex<Option<Busy>>>,
     /// Held while what is set for a provider changes: it is tried first,
     /// which takes a while, and two changes at once would each be tried
     /// without the other.
@@ -272,24 +273,51 @@ impl Now {
     }
 }
 
-/// Says a run is in progress until it is dropped, however the run ends.
-struct Working(Arc<AtomicBool>);
+/// What can keep a session busy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Busy {
+    Run,
+    Compaction,
+}
 
-impl Working {
-    fn on(working: &Arc<AtomicBool>) -> Self {
-        working.store(true, Ordering::Release);
-
-        Self(working.clone())
+impl fmt::Display for Busy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Run => "a run",
+            Self::Compaction => "a compaction",
+        })
     }
 }
 
+/// Keeps the session busy until it is dropped, however the work ends.
+pub(crate) struct Working(Arc<Mutex<Option<Busy>>>);
+
 impl Drop for Working {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
 impl Harness {
+    /// What the session is busy with.
+    pub fn busy(&self) -> Option<Busy> {
+        *self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the session busy with `work`, or says what it is busy with.
+    pub fn occupy(&self, work: Busy) -> Result<Working, Busy> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+
+        match *busy {
+            Some(other) => Err(other),
+            None => {
+                *busy = Some(work);
+
+                Ok(Working(self.busy.clone()))
+            }
+        }
+    }
+
     pub fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -371,6 +399,10 @@ impl Host for Harness {
             );
         }
 
+        let working = self.occupy(Busy::Run).map_err(|busy| {
+            format!("the session is busy with {busy}; send the task when that ends")
+        })?;
+
         // Refused now, not once the run is accepted: there is nothing of
         // such a run to tell.
         if params.resume {
@@ -405,7 +437,6 @@ impl Host for Harness {
         let tools = self.tools.clone();
         let system = self.system.clone();
         let dir = self.dir.clone();
-        let working = Working::on(&self.working);
 
         Ok(Box::pin(async move {
             let _working = working;
@@ -434,23 +465,16 @@ impl Host for Harness {
             // The options the provider's configuration sets are under
             // those chosen, and only the provider says which they are. A
             // provider that does not start is told as the run's failure.
-            if config.is_some() {
-                match provider.describe().await {
-                    Ok(offers) => {
-                        stamp.options = over(
-                            configured(config.as_ref(), &offers).as_ref(),
-                            stamp.options.as_ref(),
-                        );
-                    }
+            match in_force(&*provider, config.as_ref(), stamp.options.take()).await {
+                Ok(options) => stamp.options = options,
 
-                    Err(error) => {
-                        let ending = Ending::Failed(error.to_string());
+                Err(error) => {
+                    let ending = Ending::Failed(error.to_string());
 
-                        return Finished {
-                            session: Some(id),
-                            result: ended(&session, ending),
-                        };
-                    }
+                    return Finished {
+                        session: Some(id),
+                        result: ended(&session, ending),
+                    };
                 }
             }
 
@@ -462,6 +486,14 @@ impl Host for Harness {
                 recorder: Recorder::new(session.clone(), stamp.clone(), stop.clone()),
                 run: run.clone(),
             });
+
+            let summarizer = Summarizer {
+                session: session.clone(),
+                provider: provider.clone(),
+                stamp: stamp.clone(),
+                compact_at: limits.compact_at,
+                teller: run.teller(&id),
+            };
 
             let agent_loop = Loop {
                 model: Arc::new(ProviderModel {
@@ -478,6 +510,7 @@ impl Host for Harness {
                 observer: followers.clone(),
                 inbox: Some(run.clone()),
                 asker: Some(run.clone()),
+                compactor: Some(Arc::new(summarizer)),
                 max_turns: limits.max_turns,
             };
 
@@ -560,6 +593,22 @@ impl Host for Harness {
 
         Some(asked.map_err(|error| error.to_string()))
     }
+}
+
+/// The options of a request: those the provider's configuration sets, which
+/// only the provider says which they are, under those chosen.
+pub(crate) async fn in_force(
+    provider: &dyn Source,
+    config: Option<&Value>,
+    chosen: Option<Value>,
+) -> Result<Option<Value>, ProviderError> {
+    if config.is_none() {
+        return Ok(chosen);
+    }
+
+    let offers = provider.describe().await?;
+
+    Ok(over(configured(config, &offers).as_ref(), chosen.as_ref()))
 }
 
 /// Leaves the ending of a run in its session, and says how the run ended.

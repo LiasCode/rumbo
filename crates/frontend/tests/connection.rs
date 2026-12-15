@@ -1145,6 +1145,7 @@ async fn the_loop_of_the_core_works_for_a_front_end() {
                 observer: run.clone(),
                 inbox: Some(run.clone()),
                 asker: None,
+                compactor: None,
                 max_turns: None,
             };
 

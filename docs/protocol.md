@@ -8,9 +8,9 @@ Server Protocol plays for editors: the host does not know how a provider
 reaches its model, and a provider written once works with any host.
 
 The host's side of it is the `rumbo-provider` crate
-([crates/provider](../crates/provider)), which does not do yet all that
-this document says of the host. It does not summarize a
-conversation, so a request that did not fit ends the run.
+([crates/provider](../crates/provider)), and the harness on it, the
+`rumbo-agent` crate ([crates/agent](../crates/agent)), which summarizes a
+conversation that fills the context.
 
 ## Transport
 

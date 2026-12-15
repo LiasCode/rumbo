@@ -2,15 +2,14 @@
 //! whatever the provider. They are described to the front end when the
 //! connection opens, as a provider describes its own.
 
-use std::sync::atomic::Ordering;
-
 use rumbo_frontend::{HostResult, Item};
 use rumbo_provider::{Choice, Function, Listing};
-use rumbo_session::{Session, points, summarize};
+use rumbo_session::{Session, Stamp, points, summarize};
 use serde_json::{Map, Value};
 
+use crate::compaction::Summarizer;
 use crate::configuration::{Row, Section, written};
-use crate::harness::{Chosen, Harness};
+use crate::harness::{Busy, Chosen, Harness, in_force};
 use crate::options::{self, configured, over, plain};
 use crate::source::Source;
 
@@ -21,6 +20,7 @@ const QUIT: &str = "quit";
 const STATUS: &str = "status";
 const BRANCH: &str = "branch";
 const BRANCH_POINTS: &str = "branch-points";
+const COMPACT: &str = "compact";
 const RENAME: &str = "rename";
 const USE: &str = "use";
 const SESSION_SET: &str = "session-set";
@@ -41,11 +41,13 @@ const PROVIDER: &str = "provider";
 /// How much of a message of the person's a list of them shows.
 const LINE_CHARS: usize = 160;
 
-/// Whether the function `name` asks a provider, which can take long.
+/// Whether the function `name` asks a provider, or a model, which can take
+/// long.
 pub(crate) fn slow(name: &str) -> bool {
     matches!(
         name,
-        SESSION_SET
+        COMPACT
+            | SESSION_SET
             | SESSION_VALUES
             | PROVIDER_MODELS
             | PROVIDER_SHOW
@@ -179,6 +181,12 @@ pub(crate) fn offered() -> Vec<Function> {
                 "List the changes session-set takes",
             )
         },
+        function(
+            COMPACT,
+            SESSION,
+            "Replace the conversation with a summary now, before a long task or to free the \
+             model's context",
+        ),
         function(
             PROVIDERS,
             PROVIDER,
@@ -366,6 +374,7 @@ impl Harness {
 
             SESSION_SET => self.session_set(given.needed("change")).await?.into(),
             SESSION_VALUES => self.session_values().await?,
+            COMPACT => self.compact().await?.into(),
             PROVIDERS => self.list_providers()?,
             PROVIDER_MODELS => self.provider_models(given.get("provider")).await?,
             PROVIDER_SHOW => self.provider_show(given.get("provider")).await?.into(),
@@ -504,14 +513,20 @@ impl Harness {
             ));
         }
 
-        lines.push(match state.window {
+        let mut context = match state.window {
             Some(window) if window > 0 => format!(
                 "context: {} tokens of {window}, {}%",
                 state.tokens,
                 state.tokens * 100 / window
             ),
             _ => format!("context: {} tokens", state.tokens),
-        });
+        };
+
+        if let Some(limit) = self.configuration.limits()?.compact_at.limit(state.window) {
+            context.push_str(&format!("; summarized at {limit}"));
+        }
+
+        lines.push(context);
 
         // What went into the cache was sent, as the rest of the input was.
         let input = spent.input + spent.cache_write;
@@ -527,8 +542,8 @@ impl Harness {
             lines.push(format!("from the cache: {share}% of all input"));
         }
 
-        if self.working.load(Ordering::Acquire) {
-            lines.push("a run is in progress".to_string());
+        if let Some(busy) = self.busy() {
+            lines.push(format!("{busy} is in progress"));
         } else if state.unfinished {
             lines.push("the last run did not finish, and can be resumed".to_string());
         }
@@ -549,11 +564,11 @@ impl Harness {
 
         let Some(point) = point else {
             // What a run records while it works is no place to start from.
-            if self.working.load(Ordering::Acquire) {
-                return Err(
-                    "a run is in progress; branch from before one of your messages, or once it ends"
-                        .to_string(),
-                );
+            if let Some(busy) = self.busy() {
+                return Err(format!(
+                    "{busy} is in progress; branch from before one of your messages, or once it \
+                     ends"
+                ));
             }
 
             let last = entries.last().map_or(0, |entry| entry.seq);
@@ -615,6 +630,55 @@ impl Harness {
         Ok(values.into())
     }
 
+    /// Replaces the conversation with a summary, whatever its size. The
+    /// session is busy meanwhile, so no run starts in it.
+    async fn compact(&self) -> Result<String, String> {
+        let (session, chosen) = {
+            let now = self.now();
+
+            (now.session.clone(), now.chosen.clone())
+        };
+
+        let Some(session) = session else {
+            return Err("there is no session to compact yet".to_string());
+        };
+
+        if chosen.model.is_empty() {
+            return Err("no model is chosen to write the summary; choose one with use".to_string());
+        }
+
+        let _working = self.occupy(Busy::Compaction).map_err(|busy| {
+            format!("the session is busy with {busy}; compact it when that ends")
+        })?;
+
+        let limits = self.configuration.limits()?;
+        let config = self.configuration.provider(&chosen.provider)?.config;
+        let (_, provider) = self.source(Some(&chosen.provider))?;
+
+        let options = in_force(&*provider, config.as_ref(), chosen.options)
+            .await
+            .map_err(words)?;
+
+        let summarizer = Summarizer {
+            teller: self.handle.teller(&session.info().id),
+            session,
+            provider,
+            stamp: Stamp {
+                provider: chosen.provider,
+                model: chosen.model,
+                options,
+                max_tokens: limits.max_tokens,
+            },
+            compact_at: limits.compact_at,
+        };
+
+        let before = summarizer.now().await.map_err(words)?;
+
+        Ok(format!(
+            "the conversation, {before} tokens, was replaced by a summary"
+        ))
+    }
+
     fn rename(&self, title: &str) -> Result<String, String> {
         let Some(session) = self.now().session.clone() else {
             return Err(
@@ -665,7 +729,7 @@ impl Harness {
             ));
         }
 
-        if self.working.load(Ordering::Acquire) {
+        if self.busy().is_some() {
             said.push_str("; the run in progress keeps what it started with");
         }
 
