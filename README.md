@@ -29,8 +29,20 @@ an extension, and [docs/plugins.md](docs/plugins.md) how to write a plugin.
 ## Use it
 
 ```sh
-cargo build --release    # the program is target/release/rumbo
+cargo build --release --locked    # the program is target/release/rumbo
 ```
+
+To try the Rust candidate alongside Go, run it by path. For a separate
+profile, set `RUMBO_HOME` to an empty directory and unset `RUMBO_CONFIG`,
+`RUMBO_DATA` and `RUMBO_AMBIENT_DIR`. Start the terminal UI with `-f tui`,
+not `attach tui`. Anthropic's `ant auth login` profile is not read; use
+`/login`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`.
+
+[The evaluation set](evals/README.md) compares builds on the same ten
+projects. Its self-test needs no account. A version tag matching `Cargo.toml`
+builds native archives for Linux, macOS and Windows on AMD64 and ARM64.
+The release workflow checks all six packages and prepares a draft with
+SHA-256 checksums and notes from `CHANGELOG.md`.
 
 rumbo works in the directory it is started in, with a provider, which is
 any program that speaks the Agent Provider Protocol, for a front end, which

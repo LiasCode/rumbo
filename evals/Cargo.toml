@@ -1,0 +1,23 @@
+[package]
+name = "rumbo-evals"
+description = "Run the agent against the reference projects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-session.workspace = true
+rumbo-procgroup.workspace = true
+serde.workspace = true
+rumbo-cli = { path = "../crates/cli" }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true

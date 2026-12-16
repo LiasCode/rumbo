@@ -51,7 +51,7 @@ pub struct System {
 }
 
 /// What is chosen for a provider.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     /// The program and its arguments. Without one, the provider is one a
@@ -108,7 +108,7 @@ impl Config {
 /// Reads a document written in YAML. One with nothing in it, or nothing
 /// but comments, holds the default. On and off, and yes and no, are text,
 /// as the rumbo written in Go reads them: both have the same file.
-pub(crate) fn read<T>(written: &str) -> Result<T, serde_saphyr::Error>
+pub fn read<T>(written: &str) -> Result<T, serde_saphyr::Error>
 where
     T: Default + for<'de> Deserialize<'de>,
 {
@@ -129,7 +129,7 @@ where
 
 /// One value as the user typed it, whatever YAML takes it for: 300 and on
 /// are text here, and what reads a setting says what it accepts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Text(pub String);
 
 impl<'de> Deserialize<'de> for Text {

@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-agent"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-cli"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "chrono",
  "rumbo-agent",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-client"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "rumbo-jsonrpc",
  "serde",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-core"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "memchr",
@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-credentials"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "chrono",
  "rumbo-files",
@@ -1596,8 +1596,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rumbo-evals"
+version = "0.15.0-rc.1"
+dependencies = [
+ "nix",
+ "rumbo-cli",
+ "rumbo-procgroup",
+ "rumbo-session",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rumbo-extension"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -1614,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-extensions"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1633,14 +1647,14 @@ dependencies = [
 
 [[package]]
 name = "rumbo-files"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "rumbo-frontend"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "command-fds",
@@ -1656,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-http"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "memchr",
  "reqwest",
@@ -1668,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-jsonrpc"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1676,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-plain"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "rumbo-client",
  "rumbo-jsonrpc",
@@ -1686,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-procgroup"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "nix",
  "tokio",
@@ -1694,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-provider"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "nix",
@@ -1710,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-providers"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -1733,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-serve"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "rumbo-jsonrpc",
@@ -1745,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-session"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1761,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-signin"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -1779,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-tui"
-version = "0.1.0"
+version = "0.15.0-rc.1"
 dependencies = [
  "crossterm",
  "rumbo-client",

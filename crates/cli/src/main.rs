@@ -7,12 +7,9 @@ mod args;
 mod browser;
 mod chosen;
 mod commands;
-mod config;
 mod edit;
-mod error;
 mod extend;
 mod frontends;
-mod home;
 mod host;
 mod installer;
 mod output;
@@ -27,6 +24,8 @@ mod system;
 use std::env;
 use std::future::Future;
 use std::process;
+
+use rumbo_cli::{config, error, home};
 
 use args::Command;
 use error::Error;

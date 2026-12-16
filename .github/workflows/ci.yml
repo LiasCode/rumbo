@@ -33,4 +33,7 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Build
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked
+      - name: Check evaluation tasks without a model
+        if: runner.os == 'Linux'
+        run: target/release/rumbo-evals -selftest

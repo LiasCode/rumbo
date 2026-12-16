@@ -269,6 +269,13 @@ part that reads what the user chose and the command line; from them it
 works out what one start uses, and hands it to the harness. Everything
 under it is given what it needs, and reads nothing by itself.
 
+The evaluation runner (`evals`) is a separate development tool, not a
+part of the harness. It uses the program's configuration reader to select
+one provider, starts a binary in a fresh copy of each task, and measures
+its work through the session layer. The same checks can therefore compare
+different builds without changing a user's sessions. This isolates context,
+not the filesystem or the account used to reach a model.
+
 **Command line** (`args.rs`). What rumbo is asked to do: start a front end
 and be its host, or be the host of the front end that started it, in a new
 session or one that is continued; be a provider or an extension it comes
