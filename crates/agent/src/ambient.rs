@@ -18,7 +18,7 @@ const MAX_GUIDE_BYTES: usize = 24_000;
 
 /// Where what the model is told is looked for.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Places {
+pub struct Places {
     /// The directory the session works in. Nothing above it is read.
     pub dir: PathBuf,
     /// The directory of the person's own guide and skills, which apply

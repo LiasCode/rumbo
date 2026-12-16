@@ -12,6 +12,7 @@ hold the design and the rules a change must not break:
   Protocol.
 - [docs/extension-protocol.md](docs/extension-protocol.md): the Agent
   Extension Protocol.
+- [docs/plugins.md](docs/plugins.md): what a plugin is, and how to write one.
 
 ## Commands
 

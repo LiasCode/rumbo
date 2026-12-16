@@ -36,9 +36,9 @@ struct LeftOut {
     reason: String,
 }
 
-/// What was found in the places skills are looked for.
+/// The skills found in the places they are looked for.
 #[derive(Debug, Default)]
-pub(crate) struct Skills {
+pub struct Skills {
     places: Vec<PathBuf>,
     /// By name, so they read the same until one changes.
     found: BTreeMap<String, Skill>,
@@ -48,7 +48,7 @@ pub(crate) struct Skills {
 
 /// Finds the skills in `places`, the most specific last: a skill replaces
 /// one of the same name in a place before its own.
-pub(crate) fn find(places: &[PathBuf]) -> Skills {
+pub fn find(places: &[PathBuf]) -> Skills {
     let mut skills = Skills {
         places: places.to_vec(),
         ..Skills::default()
@@ -78,6 +78,11 @@ pub(crate) fn find(places: &[PathBuf]) -> Skills {
 }
 
 impl Skills {
+    /// The names of those the model is told of.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.found.keys().map(String::as_str)
+    }
+
     /// What the model is told of them, which is nothing when there are none.
     pub fn told(&self) -> String {
         if self.found.is_empty() {

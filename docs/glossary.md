@@ -141,6 +141,7 @@ session starts with.
 **Plugin.** A directory that brings programs rumbo has kinds of, named in
 its manifest, and skills, all at once. What it brings is there without being
 registered, and what the user chooses for it goes over what it comes with.
+See [plugins.md](plugins.md).
 
 **Objective.** What a person asks a run for, in their words, with the paths
 of the files they gave with it.

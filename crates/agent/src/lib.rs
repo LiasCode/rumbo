@@ -18,18 +18,22 @@ mod harness;
 pub mod options;
 mod processes;
 mod providers;
+mod request;
 mod setup;
 mod skills;
 mod source;
 mod table;
 mod told;
 
+pub use ambient::Places;
 pub use configuration::{
     CONFIG_FILE, Change, CompactAt, Configuration, ExtensionChange, ExtensionSet, Limits, Row,
     Section, Set, written,
 };
 pub use harness::{Error, Settings, serve};
+pub use request::{Sent, request};
 pub use rumbo_extension::Program;
 pub use setup::Setup;
+pub use skills::{Skills, find as find_skills};
 pub use source::Source;
 pub use table::table;

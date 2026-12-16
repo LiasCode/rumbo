@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::provider::CompleteParams;
+
 /// The version of the protocol this host speaks.
 pub const VERSION: u32 = 1;
 
@@ -172,6 +174,19 @@ pub(crate) struct Complete<'a> {
     pub max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<&'a Value>,
+}
+
+impl<'a> From<CompleteParams<'a>> for Complete<'a> {
+    fn from(params: CompleteParams<'a>) -> Self {
+        Self {
+            model: params.model,
+            system: params.system,
+            messages: params.messages.iter().map(WireMessage::from).collect(),
+            tools: params.tools,
+            max_tokens: params.max_tokens,
+            options: params.options,
+        }
+    }
 }
 
 #[derive(Deserialize)]

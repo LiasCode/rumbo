@@ -279,6 +279,12 @@ impl Store {
         Ok(read_entries(&dir.join(ENTRIES_FILE))?.0)
     }
 
+    /// The entries of a session as its file has them, one to a line, oldest
+    /// first.
+    pub fn log(&self, id: &str) -> Result<String, SessionError> {
+        whole_lines(&self.dir(id)?.join(ENTRIES_FILE))
+    }
+
     /// Whether a process holds the session, this one included.
     pub fn in_use(&self, id: &str) -> Result<bool, SessionError> {
         let held = self.dir(id).and_then(|dir| hold(&dir, id));
@@ -491,28 +497,31 @@ fn new_id() -> String {
 /// they take. A last line without its end is one a process died writing:
 /// it is no entry, and is left out of both.
 pub(crate) fn read_entries(path: &Path) -> Result<(Vec<Entry>, u64), SessionError> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
-        Err(error) => return Err(error.into()),
-    };
-
+    let raw = whole_lines(path)?;
     let mut entries = Vec::new();
-    let mut whole = 0;
 
-    for (number, line) in raw.split_inclusive('\n').enumerate() {
-        let Some(ended) = line.strip_suffix('\n') else {
-            break;
-        };
-
-        let entry = Entry::decode(ended).map_err(|why| SessionError::Unreadable {
+    for (number, line) in raw.split_terminator('\n').enumerate() {
+        let entry = Entry::decode(line).map_err(|why| SessionError::Unreadable {
             path: path.to_path_buf(),
             why: format!("line {}: {why}", number + 1),
         })?;
 
         entries.push(entry);
-        whole += line.len() as u64;
     }
 
-    Ok((entries, whole))
+    Ok((entries, raw.len() as u64))
+}
+
+/// The lines of a file that were written to their end. What comes after the
+/// last of them is of a process that died as it wrote, or is writing now.
+fn whole_lines(path: &Path) -> Result<String, SessionError> {
+    let mut raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(error.into()),
+    };
+
+    raw.truncate(raw.rfind('\n').map_or(0, |end| end + 1));
+
+    Ok(raw)
 }

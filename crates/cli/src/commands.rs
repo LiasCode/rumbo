@@ -3,9 +3,10 @@
 //! the same as the function of the host a front end offers for it, so they
 //! check and say the same things.
 
+use std::env;
 use std::sync::Arc;
 
-use rumbo_agent::{Configuration, Setup, options, table, written};
+use rumbo_agent::{Configuration, Places, Setup, find_skills, options, table, written};
 use rumbo_core::tools::Tools;
 use serde_json::Value;
 
@@ -13,12 +14,15 @@ use crate::chosen::Chosen;
 use crate::error::Error;
 use crate::frontends;
 use crate::home::Home;
+use crate::output;
 use crate::plugins::Kind;
 use crate::system;
 
 /// What is asked of what is chosen.
 #[derive(Debug, PartialEq)]
 pub enum Asked {
+    /// The skills that apply in the directory rumbo is started in.
+    Skills,
     /// Everything that is chosen, and what applies where nothing is.
     Config,
     /// The settings of rumbo itself.
@@ -45,6 +49,18 @@ pub struct New {
     /// For an extension, the tools of rumbo's it takes the place of,
     /// separated by commas.
     replaces: String,
+}
+
+/// Reads what follows `skills` on the command line, which is nothing.
+pub fn parse_skills(args: &[String]) -> Result<Asked, Error> {
+    if !args.is_empty() {
+        return Err(Error::said(
+            "rumbo skills takes nothing: it shows the skills the model is told of in this \
+             directory, and those left out, with why",
+        ));
+    }
+
+    Ok(Asked::Skills)
 }
 
 /// Reads what follows `config` on the command line, which is nothing.
@@ -131,19 +147,20 @@ fn added(kind: Kind, args: &[String]) -> Result<New, Error> {
 
 /// Does what was asked, and returns the exit code.
 pub async fn run(asked: Asked) -> Result<i32, Error> {
-    let chosen = Arc::new(Chosen {
-        home: Home::find()?,
-    });
-
-    // No front end is attached, so what the programs print is printed here.
-    let setup = Setup::new(
-        chosen.clone(),
-        Arc::new(|line: &str| eprintln!("{line}")),
-        Arc::new(|name: &str, line: &str| eprintln!("{name}: {line}")),
-        Arc::new(Tools::new()),
-    );
+    let chosen = Arc::new(Chosen::new(Home::find()?));
+    let setup = setup(chosen.clone());
 
     let said = match asked {
+        Asked::Skills => {
+            let places = Places {
+                dir: env::current_dir()?,
+                user: Some(chosen.home.user.clone()),
+                brought: chosen.skills().map_err(Error::Said)?,
+            };
+
+            find_skills(&places.skills()).shown()
+        }
+
         Asked::Config => format!(
             "{}\n\nwhat is not listed is the program's own default, which rumbo provider show \
              says",
@@ -208,9 +225,20 @@ pub async fn run(asked: Asked) -> Result<i32, Error> {
         Asked::Remove(kind, name) => chosen.take_out(kind, &name).map_err(Error::Said)?,
     };
 
-    println!("{said}");
+    output::say(&said)?;
 
     Ok(0)
+}
+
+/// What shows, tries, and keeps what is chosen. No front end is attached,
+/// so what the programs print is printed here.
+pub fn setup(chosen: Arc<Chosen>) -> Setup {
+    Setup::new(
+        chosen,
+        Arc::new(|line: &str| eprintln!("{line}")),
+        Arc::new(|name: &str, line: &str| eprintln!("{name}: {line}")),
+        Arc::new(Tools::new()),
+    )
 }
 
 /// The programs of a kind there are, each with how it is started and, when

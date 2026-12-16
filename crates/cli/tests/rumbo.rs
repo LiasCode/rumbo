@@ -621,7 +621,8 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
     std::fs::create_dir(&plugin).unwrap();
     std::fs::write(
         plugin.join("plugin.yaml"),
-        "providers:\n  brought:\n    command: [/bin/brought]\n    config:\n      region: eu\n",
+        "name: team\nproviders:\n  brought:\n    command: [/bin/brought]\n    config:\n      \
+         region: eu\n",
     )
     .unwrap();
 
@@ -1181,10 +1182,10 @@ async fn help_and_version_need_nothing() {
     assert_eq!(code, Some(0));
     assert!(said.starts_with("rumbo - a minimal agent harness\n"));
 
-    let (code, _, said) = home.said(&["log"]).await;
+    let (code, _, said) = home.said(&["attach"]).await;
 
     assert_eq!(code, Some(1));
-    assert!(said.contains("rumbo log is not there yet"), "{said}");
+    assert!(said.contains("rumbo attach is not there yet"), "{said}");
 }
 
 /// rumbo starts a front end it is given the protocol on file descriptors,
@@ -1583,7 +1584,7 @@ async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
     std::fs::write(
         plugin.join("plugin.yaml"),
         format!(
-            "extensions:\n  guard:\n    command: {}\n    replaces: [bash, read]\n    \
+            "name: team\nextensions:\n  guard:\n    command: {}\n    replaces: [bash, read]\n    \
              config:\n      guard: true\n",
             serde_json::to_string(&command).unwrap()
         ),
@@ -1773,4 +1774,429 @@ async fn rumbo_comes_with_a_front_end_for_pipes_and_scripts() {
              frontends.plain.config\n"
         )
     );
+}
+
+/// The manifest of a plugin called `team`, which brings an extension that
+/// declares a bash, and a provider kept beside it.
+fn guarding(replaces: &str) -> String {
+    let command: Vec<String> = the_extension_command()
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+
+    format!(
+        "name: team\ndescription: What the\n  team uses.\n\
+         providers:\n  brought:\n    command: {}\n\
+         extensions:\n  guard:\n    command: {}\n    replaces: [{replaces}]\n    \
+         config:\n      guard: true\n",
+        canned("{plugin}", "brought"),
+        serde_json::to_string(&command).unwrap()
+    )
+}
+
+/// Makes a directory with the manifest of a plugin, and returns its path as
+/// a person writes it.
+fn plugin(home: &Home, name: &str, manifest: &str) -> String {
+    let dir = home.path().join(name);
+
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plugin.yaml"), manifest).unwrap();
+
+    dir.display().to_string()
+}
+
+fn skill(plugin: &str, name: &str) {
+    let dir = Path::new(plugin).join("skills").join(name);
+
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: How the team does it.\n---\nDo it well.\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_plugin_is_added_once_it_fits_and_starts_and_is_taken_out() {
+    let home = Home::new("# mine\nproviders:\n  own:\n    command: [/bin/own]\n");
+    let config = home.path().join("config.yaml");
+    let begun = std::fs::read_to_string(&config).unwrap();
+
+    assert_eq!(
+        done(&home, &["plugin", "list"]).await,
+        "there are no plugins yet; add takes one from a directory or a Git repository"
+    );
+
+    let team = plugin(&home, "team", &guarding("bash"));
+
+    skill(&team, "review");
+
+    // What it replaces is agreed to by name, no more and no less.
+    assert_eq!(
+        refused(&home, &["plugin", "add", &team]).await,
+        "rumbo: the plugin team was not added: it has an extension take the place of rumbo's own \
+         bash; add it with -replaces bash to agree"
+    );
+
+    assert_eq!(
+        refused(&home, &["plugin", "add", "-replaces", "bash,read", &team]).await,
+        "rumbo: the plugin team was not added: -replaces names read, which nothing of it asks to \
+         replace"
+    );
+
+    // Its provider has nothing to answer with, so it does not start.
+    std::fs::write(Path::new(&team).join("brought.replies"), "").unwrap();
+
+    let said = refused(&home, &["plugin", "add", "-replaces", "bash", &team]).await;
+
+    assert!(
+        said.starts_with(
+            "rumbo: the plugin team was not added: its provider brought did not start: "
+        ),
+        "{said}"
+    );
+
+    replies(Path::new(&team), "brought", &["Hello."]);
+
+    // The path a person writes is kept in full.
+    let written = ["..", "work", "..", "team"].join(std::path::MAIN_SEPARATOR_STR);
+    let brings = "  the provider brought\n  the extension guard, in place of rumbo's own bash\n  \
+                  the skill review";
+
+    assert_eq!(
+        done(&home, &["plugin", "add", "-replaces=bash", &written]).await,
+        format!("added the plugin team, which brings:\n{brings}")
+    );
+
+    let team = home.work().parent().unwrap().join("team");
+    let team = team.display();
+
+    assert_eq!(
+        done(&home, &["plugin", "show", "team"]).await,
+        format!("team: What the team uses.\nin {team}\nit brings:\n{brings}")
+    );
+
+    let listed = done(&home, &["plugin", "list"]).await;
+
+    assert!(listed.starts_with("team"), "{listed}");
+    assert!(listed.ends_with("What the team uses."), "{listed}");
+
+    let skills = done(&home, &["skills"]).await;
+
+    assert!(
+        skills.starts_with("the model is told of these skills:\n  review: How the team does it.\n"),
+        "{skills}"
+    );
+
+    let update = refused(&home, &["plugin", "update", "team"]).await;
+
+    assert!(update.ends_with("there is nothing to update"), "{update}");
+
+    // What it brings cannot come twice, from a plugin or from the person.
+    let provider = |plugin: &str, name: &str| {
+        format!("name: {plugin}\nproviders:\n  {name}:\n    command: [/bin/none]\n")
+    };
+
+    for (manifest, why) in [
+        (
+            provider("other", "brought"),
+            "the plugin other was not added: it brings the provider brought, which the plugin \
+             team already brings",
+        ),
+        (
+            provider("other", "own"),
+            "the plugin other was not added: it brings the provider own, and you registered one \
+             of that name; remove yours first",
+        ),
+        (
+            provider("team", "new"),
+            "the plugin team was not added: there is a plugin of that name already, from ",
+        ),
+        (
+            "name: other\nfrontends:\n  plain:\n    command: [/bin/none]\n".to_string(),
+            " is no plugin: plugin.yaml: rumbo comes with a front end called plain, so a plugin \
+             cannot bring one",
+        ),
+        (
+            "name: Other\n".to_string(),
+            " is no plugin: plugin.yaml: the name is \"Other\", and a plugin's is ",
+        ),
+        (
+            "name: other\nproviders:\n  new:\n    command: []\n".to_string(),
+            " is no plugin: plugin.yaml: the provider new has no command to start it",
+        ),
+    ] {
+        let other = plugin(&home, "other", &manifest);
+        let said = refused(&home, &["plugin", "add", &other]).await;
+
+        assert!(said.contains(why), "{said}");
+    }
+
+    // What was set for what it brought goes with it, and its directory,
+    // which is the person's, stays.
+    done(&home, &["provider", "set", "brought", "model=tiny"]).await;
+
+    assert_eq!(
+        done(&home, &["plugin", "rm", "team"]).await,
+        "removed the plugin team\nand what you had set for its provider brought"
+    );
+
+    assert!(home.path().join("team").join("plugin.yaml").exists());
+
+    let left = std::fs::read_to_string(&config).unwrap();
+
+    assert!(left.starts_with(begun.trim_end()), "{left}");
+    assert!(
+        !left.contains("team") && !left.contains("brought"),
+        "{left}"
+    );
+
+    assert_eq!(
+        refused(&home, &["plugin", "rm", "team"]).await,
+        "rumbo: there is no plugin called team; rumbo plugin list says which there are"
+    );
+}
+
+/// Runs git where a plugin is written, apart from what the person who runs
+/// the tests set for theirs.
+async fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(["-c", "core.hooksPath=none"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .await
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Git is also what the plugin is built with, since it is there on every
+/// system that copies a repository: the build makes the directory `made`.
+#[tokio::test]
+async fn a_plugin_from_a_repository_is_copied_built_and_updated() {
+    let home = Home::new("{}\n");
+    let copy = home.path().join("plugins").join("team");
+    let added = home.path().join("written");
+    let made = "name: team\nbuild: [git, init, --quiet, \"{plugin}/made\"]\n";
+
+    let publish = async |manifest: &str| {
+        std::fs::write(added.join("plugin.yaml"), manifest).unwrap();
+
+        git(&added, &["add", "."]).await;
+        git(&added, &["commit", "--quiet", "-m", "a change"]).await;
+    };
+
+    let path = plugin(&home, "written", made);
+    let address = format!(
+        "file:///{}",
+        path.replace('\\', "/").trim_start_matches('/')
+    );
+
+    skill(&path, "review");
+    std::fs::write(added.join(".gitignore"), "made/\n").unwrap();
+    git(&added, &["init", "--quiet"]).await;
+
+    // Nothing of a plugin that is not added stays.
+    publish("name: team\nbuild: [git, no-such-command]\n").await;
+
+    let (code, _, told) = home.said(&["plugin", "add", &address]).await;
+
+    assert_eq!(code, Some(1));
+    assert!(
+        told.starts_with("building the plugin team: git no-such-command\n"),
+        "{told}"
+    );
+    assert!(
+        told.contains(
+            "rumbo: the plugin team was not added: its build, git no-such-command, failed: "
+        ),
+        "{told}"
+    );
+    assert_eq!(
+        std::fs::read_dir(copy.parent().unwrap()).unwrap().count(),
+        0
+    );
+    assert_eq!(
+        done(&home, &["plugin", "list"]).await,
+        "there are no plugins yet; add takes one from a directory or a Git repository"
+    );
+
+    publish(made).await;
+
+    let (code, said, _) = home.said(&["plugin", "add", &address]).await;
+
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        said,
+        "added the plugin team, which brings:\n  the skill review\n"
+    );
+    assert!(copy.join("made").is_dir());
+
+    assert_eq!(
+        done(&home, &["plugin", "show", "team"]).await,
+        format!(
+            "team: \nfrom {address}, kept in {}\nit brings:\n  the skill review",
+            copy.display()
+        )
+    );
+    assert_eq!(
+        done(&home, &["plugin", "update", "team"]).await,
+        "the plugin team is up to date"
+    );
+
+    // What does not pass leaves the plugin as it was.
+    for (wrong, why) in [
+        ("name: other\n", "its plugin.yaml calls it other now"),
+        (
+            "name: team\nextensions:\n  guard:\n    command: [/bin/none]\n    \
+             replaces: [bash]\n",
+            "it has an extension take the place of rumbo's own bash; take it out and add it again \
+             with -replaces bash to agree",
+        ),
+    ] {
+        publish(wrong).await;
+
+        assert_eq!(
+            refused(&home, &["plugin", "update", "team"]).await,
+            format!(
+                "rumbo: the plugin team was left as it was, since what it is now does not pass: \
+                 {why}"
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(copy.join("plugin.yaml"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            made
+        );
+    }
+
+    // A build that failed may have changed what the one before it made, so
+    // that one is made again.
+    publish("name: team\nbuild: [git, no-such-command]\n").await;
+    std::fs::remove_dir_all(copy.join("made")).unwrap();
+
+    let (code, _, told) = home.said(&["plugin", "update", "team"]).await;
+
+    assert_eq!(code, Some(1));
+    assert!(
+        told.contains("rumbo: the plugin team was left as it was"),
+        "{told}"
+    );
+    assert!(copy.join("made").is_dir());
+
+    skill(&path, "write");
+    publish("name: team\n").await;
+
+    assert_eq!(
+        done(&home, &["plugin", "update", "team"]).await,
+        "updated the plugin team, which brings:\n  the skill review\n  the skill write"
+    );
+
+    assert_eq!(
+        done(&home, &["plugin", "rm", "team"]).await,
+        "removed the plugin team"
+    );
+    assert!(!copy.exists());
+}
+
+/// The proof that a session reproduces what the model was sent: what is
+/// rebuilt from it is, to the letter, what the provider read.
+#[tokio::test]
+async fn a_session_shows_its_entries_and_each_request_as_it_was_sent() {
+    let home = Home::new(&with_canned("HOME"));
+
+    steps(
+        home.path(),
+        "canned",
+        &[
+            Ok(("read", json!({"path": "missing.txt"}))),
+            Err("There is none."),
+            Err("<summary>They looked for a file.</summary>"),
+            Err("Still none."),
+        ],
+    );
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+
+    let (answer, _) = front.ask(1, "run", json!({"objective": "look"})).await;
+    let id = answer["result"]["session"].as_str().unwrap().to_string();
+
+    front.call("compact", json!({})).await.unwrap();
+    front.ask(2, "run", json!({"objective": "again"})).await;
+
+    assert_eq!(front.close().await, Some(0));
+
+    let sent = std::fs::read_to_string(home.path().join("canned.requests")).unwrap();
+
+    let sent: Vec<&str> = sent
+        .lines()
+        .filter(|line| line.contains("\"method\":\"complete\""))
+        .collect();
+
+    assert_eq!(sent.len(), 4);
+
+    for (index, sent) in sent.iter().enumerate() {
+        let turn = (index + 1).to_string();
+        let shown = done(&home, &["request", &id, &turn]).await;
+
+        assert!(
+            sent.contains(&format!("\"params\":{shown}")),
+            "{turn}: {shown}"
+        );
+    }
+
+    assert_eq!(
+        done(&home, &["request", &id]).await,
+        done(&home, &["request", &id, "4"]).await
+    );
+
+    let log = done(&home, &["log", &id]).await;
+
+    let kinds: Vec<String> = log
+        .lines()
+        .map(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap();
+
+            entry["kind"].as_str().unwrap().to_string()
+        })
+        .collect();
+
+    assert_eq!(kinds.iter().filter(|kind| *kind == "assistant").count(), 3);
+    assert_eq!(kinds.iter().filter(|kind| *kind == "compaction").count(), 1);
+
+    for (args, why) in [
+        (
+            &["request", &id, "5"][..],
+            "it has no turn 5; they go from 1 to 4",
+        ),
+        (
+            &["request", &id, "0"],
+            "it has no turn 0; they go from 1 to 4",
+        ),
+        (
+            &["request", &id, "last"],
+            "a turn is a number, counted from 1",
+        ),
+        (&["request", "none"], "none"),
+        (&["log", "none"], "none"),
+        (&["log"], "usage: rumbo log <session>"),
+    ] {
+        let said = refused(&home, args).await;
+
+        assert!(said.contains(why), "{said}");
+    }
 }

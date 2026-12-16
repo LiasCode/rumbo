@@ -73,6 +73,20 @@ pub fn choose(
     })
 }
 
+/// Reads the names of several things as a person writes them, separated by
+/// commas, each once.
+pub fn names(written: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+
+    for name in written.split(',').map(str::trim) {
+        if !name.is_empty() && names.iter().all(|known| known != name) {
+            names.push(name.to_string());
+        }
+    }
+
+    names
+}
+
 /// Reads changes as a person writes them, each name once.
 pub fn changes(written: &[String]) -> Result<Vec<(&str, &str)>, String> {
     let mut changes: Vec<(&str, &str)> = Vec::new();

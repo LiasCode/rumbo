@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::error::Error;
 use crate::home::Home;
+use crate::output;
 
 const USAGE: &str = "usage:
   rumbo sessions [-all] [-json]             list the sessions of this directory, or of every one;
@@ -28,10 +29,27 @@ Sessions in use by a rumbo process are not deleted.";
 /// directory, and not only those of the one rumbo is started in.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Sessions {
-    List { all: bool, json: bool },
-    Rename { id: String, title: String },
+    List {
+        all: bool,
+        json: bool,
+    },
+    Rename {
+        id: String,
+        title: String,
+    },
     Remove(Vec<String>),
-    Prune { all: bool, yes: bool, age: Age },
+    Prune {
+        all: bool,
+        yes: bool,
+        age: Age,
+    },
+    /// Print the entries of one.
+    Log(String),
+    /// Print the request of a turn of one, or of the last.
+    Request {
+        id: String,
+        turn: Option<u64>,
+    },
 }
 
 /// How long ago a session was last used, as the person wrote it.
@@ -72,6 +90,47 @@ pub fn parse(args: &[String]) -> Result<Sessions, Error> {
             Ok(Sessions::List { all, json })
         }
     }
+}
+
+/// Reads what follows `log` on the command line.
+pub fn parse_log(args: &[String]) -> Result<Sessions, Error> {
+    match args {
+        [id] => Ok(Sessions::Log(id.clone())),
+        _ => Err(Error::said(
+            "usage: rumbo log <session>
+
+It prints the entries of the session, one JSON object to a line.",
+        )),
+    }
+}
+
+/// Reads what follows `request` on the command line.
+pub fn parse_request(args: &[String]) -> Result<Sessions, Error> {
+    let (id, turn) = match args {
+        [id] => (id, None),
+        [id, turn] => (id, Some(turn)),
+        _ => {
+            return Err(Error::said(
+                "usage: rumbo request <session> [<turn>]
+
+It prints what the provider was sent for a turn of the session, rebuilt from its
+entries. Without a turn, it is the last one.",
+            ));
+        }
+    };
+
+    let turn = turn
+        .map(|turn| {
+            turn.parse().map_err(|_| {
+                Error::said(format!("a turn is a number, counted from 1, not {turn:?}"))
+            })
+        })
+        .transpose()?;
+
+    Ok(Sessions::Request {
+        id: id.clone(),
+        turn,
+    })
 }
 
 /// Which of two flags were given, or nothing when something else was.
@@ -126,9 +185,9 @@ pub fn run(asked: Sessions) -> Result<i32, Error> {
             let listed = standing(&store, all)?;
 
             if json {
-                println!("{}", for_a_program(&listed)?);
+                output::say(&for_a_program(&listed)?)?;
             } else {
-                println!("{}", for_a_person(&listed, all));
+                output::say(&for_a_person(&listed, all))?;
             }
         }
 
@@ -136,6 +195,28 @@ pub fn run(asked: Sessions) -> Result<i32, Error> {
             let title = store.rename(&id, &title)?.title;
 
             println!("session {id} is now {title:?}");
+        }
+
+        Sessions::Log(id) => {
+            store.session(&id)?;
+            output::say(store.log(&id)?.trim_end())?;
+        }
+
+        Sessions::Request { id, turn } => {
+            store.session(&id)?;
+
+            let sent = rumbo_agent::request(&store.entries(&id)?, turn)
+                .map_err(|why| Error::said(format!("session {id}: {why}")))?;
+
+            output::say(&sent.params)?;
+
+            if !sent.kept_limit {
+                eprintln!(
+                    "rumbo: turn {} was recorded before rumbo kept the output limit a request \
+                     set, so it shows none",
+                    sent.turn
+                );
+            }
         }
 
         Sessions::Remove(ids) => return Ok(remove(&store, &ids)),

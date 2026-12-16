@@ -83,7 +83,7 @@ pub struct Extension {
 
 /// What the file keeps of a plugin: where it comes from, and what the user
 /// agreed to when they added it.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
     /// The directory it was added from, or the address of its repository.

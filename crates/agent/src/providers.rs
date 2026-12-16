@@ -23,7 +23,7 @@ const FROM_SESSION: &str = "session";
 const FROM_DEFAULT: &str = "default";
 
 /// What a provider says of its settings once it started.
-struct Known {
+pub(crate) struct Known {
     offers: Description,
     /// Its configuration, with its own default for every field.
     in_force: Option<Value>,
@@ -214,7 +214,7 @@ impl Setup {
     /// Starts a provider as it would be with `changes`, for what it says of
     /// its settings, and stops it. It is a process of its own, and not one
     /// at work, which may have started with what was set before.
-    async fn known(&self, name: &str, changes: &[Change]) -> Result<Known, String> {
+    pub(crate) async fn known(&self, name: &str, changes: &[Change]) -> Result<Known, String> {
         let source = self
             .configuration
             .connect(name, changes, self.provider_says.clone())?;

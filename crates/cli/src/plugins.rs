@@ -3,15 +3,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
-use crate::config::{self, Config, Plugin};
+use crate::config::{self, Config};
 use crate::error::Error;
 use crate::home::Home;
+use crate::programs::PLAIN;
 
 /// The file at a plugin's root that says what it brings.
-const MANIFEST: &str = "plugin.yaml";
+pub const MANIFEST: &str = "plugin.yaml";
 
 /// The directory at a plugin's root that holds its skills.
 const SKILLS: &str = "skills";
@@ -23,34 +23,129 @@ const PLUGIN: &str = "{plugin}";
 /// What a plugin says it brings. A plugin is a directory that brings
 /// programs rumbo already has kinds of, all at once; its programs are
 /// there without being registered.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub struct Manifest {
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    name: IgnoredAny,
+    pub name: String,
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    description: IgnoredAny,
-    /// How its programs are built, which adding a plugin does.
+    pub description: Option<String>,
+    /// The command that builds its programs where the plugin is.
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    build: IgnoredAny,
+    pub build: Option<Vec<String>>,
     #[serde(default)]
     providers: Option<BTreeMap<String, Brought>>,
     #[serde(default)]
     frontends: Option<BTreeMap<String, Brought>>,
     #[serde(default)]
     extensions: Option<BTreeMap<String, Brought>>,
+}
+
+impl Manifest {
+    /// Reads what the plugin in `dir` says it brings, refusing what cannot
+    /// be what its writer meant.
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let written = fs::read_to_string(dir.join(MANIFEST))
+            .map_err(|error| format!("its {MANIFEST} could not be read: {error}"))?;
+
+        let read: Self = config::read(&written).map_err(|error| format!("{MANIFEST}: {error}"))?;
+
+        read.check().map_err(|why| format!("{MANIFEST}: {why}"))?;
+
+        Ok(read)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        const NAMED: &str = "lowercase letters, digits, _ and -, starting with a letter";
+
+        if !is_name(&self.name) {
+            return Err(format!(
+                "the name is {:?}, and a plugin's is {NAMED}",
+                self.name
+            ));
+        }
+
+        for kind in Kind::ALL {
+            let called = kind.called();
+
+            for (name, program) in self.programs(kind) {
+                if !is_name(name) {
+                    return Err(format!("the {called} {name:?} is not named in {NAMED}"));
+                }
+
+                if program.command.is_empty() {
+                    return Err(format!("the {called} {name} has no command to start it"));
+                }
+
+                if kind != Kind::Extension && program.replaces.is_some() {
+                    return Err(format!(
+                        "the {called} {name} has replaces, which only an extension has"
+                    ));
+                }
+
+                if kind == Kind::Frontend && name == PLAIN {
+                    return Err(format!(
+                        "rumbo comes with a {called} called {name}, so a plugin cannot bring one"
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The programs of a kind it brings, by name.
+    pub fn programs(&self, kind: Kind) -> impl Iterator<Item = (&String, &Brought)> {
+        let programs = match kind {
+            Kind::Provider => &self.providers,
+            Kind::Frontend => &self.frontends,
+            Kind::Extension => &self.extensions,
+        };
+
+        programs.iter().flatten()
+    }
+
+    /// The tools of rumbo's its extensions ask to take the place of.
+    pub fn asked(&self) -> BTreeSet<&str> {
+        self.programs(Kind::Extension)
+            .flat_map(|(_, extension)| extension.replaces.iter().flatten())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Whether it brings a program of a kind called `name`.
+    fn brings(&self, kind: Kind, name: &str) -> bool {
+        self.programs(kind).any(|(brought, _)| brought == name)
+    }
+
+    /// Why it cannot be beside `others`, when it brings a program one of
+    /// them does: which of the two is meant could not be told.
+    pub fn beside(&self, others: &[Installed]) -> Result<(), String> {
+        for kind in Kind::ALL {
+            for (name, _) in self.programs(kind) {
+                if let Some(other) = others
+                    .iter()
+                    .find(|other| other.manifest.brings(kind, name))
+                {
+                    return Err(format!(
+                        "it brings the {} {name}, which the plugin {} already brings",
+                        kind.called(),
+                        other.name
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Whether a plugin, or a program it brings, can be called `name`.
+pub fn is_name(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name.chars().all(|each| {
+            each.is_ascii_lowercase() || each.is_ascii_digit() || each == '_' || each == '-'
+        })
 }
 
 /// A program of a plugin: the command that starts it, and the
@@ -76,6 +171,9 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// All of them, in the order they are told.
+    pub const ALL: [Self; 3] = [Self::Provider, Self::Frontend, Self::Extension];
+
     /// What a person calls one.
     pub fn called(self) -> &'static str {
         match self {
@@ -95,46 +193,108 @@ impl Kind {
     }
 }
 
+/// A plugin that was added: where it is, and what it brings.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    pub name: String,
+    /// The directory it was added from, or the address of its repository.
+    pub source: String,
+    pub dir: PathBuf,
+    /// The tools of rumbo's the user agreed its extensions replace.
+    pub agreed: Vec<String>,
+    pub manifest: Manifest,
+}
+
+impl Installed {
+    /// The program of a kind it brings called `name`, with its command as
+    /// it is run where the plugin is, and the tools of rumbo's it replaces
+    /// among those the user agreed to.
+    pub fn program(&self, kind: Kind, name: &str) -> Option<Brought> {
+        let (_, program) = self
+            .manifest
+            .programs(kind)
+            .find(|(brought, _)| *brought == name)?;
+
+        let mut program = program.clone();
+
+        program.command = self.placed(&program.command);
+
+        if let Some(replaces) = &mut program.replaces {
+            replaces.retain(|tool| self.agreed.contains(tool));
+        }
+
+        Some(program)
+    }
+
+    /// A command of its manifest, as it is run where the plugin is.
+    pub fn placed(&self, command: &[String]) -> Vec<String> {
+        let here = self.dir.display().to_string();
+
+        command
+            .iter()
+            .map(|word| word.replace(PLUGIN, &here))
+            .collect()
+    }
+
+    /// Where its skills are, whether it has any or not.
+    pub fn skills(&self) -> PathBuf {
+        self.dir.join(SKILLS)
+    }
+}
+
+/// The plugins that were added, by name. One that cannot be read, or that
+/// comes to bring what one before it does, fails all of it: what it brings
+/// would otherwise be gone without a word.
+pub fn installed(config: &Config, home: &Home) -> Result<Vec<Installed>, Error> {
+    let mut plugins: Vec<Installed> = Vec::new();
+
+    for (name, added) in &config.plugins {
+        let added = added.clone().unwrap_or_default();
+        let dir = dir(home, name, added.source.as_deref());
+
+        let manifest = Manifest::read(&dir)
+            .and_then(|manifest| manifest.beside(&plugins).map(|()| manifest))
+            .map_err(|why| {
+                Error::said(format!(
+                    "the plugin {name}, in {}: {why}; rumbo plugin rm {name} takes it out",
+                    dir.display()
+                ))
+            })?;
+
+        plugins.push(Installed {
+            name: name.clone(),
+            source: added.source.unwrap_or_default(),
+            dir,
+            agreed: added.replaces.unwrap_or_default(),
+            manifest,
+        });
+    }
+
+    Ok(plugins)
+}
+
 /// The program of a kind called `name` that a plugin brings, after the name
-/// of the plugin, with its command as it is run where the plugin is, and the
-/// tools of rumbo's it replaces among those the user agreed to. The plugins
-/// are looked at in the order of their names.
+/// of the plugin.
 pub fn brought(
     config: &Config,
     home: &Home,
     kind: Kind,
     name: &str,
 ) -> Result<Option<(String, Brought)>, Error> {
-    for (plugin, added) in &config.plugins {
-        let (dir, mut programs) = programs(home, kind, plugin, added.as_ref())?;
+    let found = installed(config, home)?
+        .into_iter()
+        .find_map(|plugin| Some((plugin.program(kind, name)?, plugin.name)));
 
-        let Some(mut program) = programs.remove(name) else {
-            continue;
-        };
-
-        let here = dir.display().to_string();
-
-        for word in &mut program.command {
-            *word = word.replace(PLUGIN, &here);
-        }
-
-        return Ok(Some((plugin.clone(), program)));
-    }
-
-    Ok(None)
+    Ok(found.map(|(program, plugin)| (plugin, program)))
 }
 
 /// The names of the programs of a kind the plugins bring.
 pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String>, Error> {
-    let mut names = BTreeSet::new();
-
-    for (plugin, added) in &config.plugins {
-        let (_, programs) = programs(home, kind, plugin, added.as_ref())?;
-
-        names.extend(programs.into_keys());
-    }
-
-    Ok(names)
+    Ok(installed(config, home)?
+        .iter()
+        .flat_map(|plugin| plugin.manifest.programs(kind))
+        .map(|(name, _)| name.clone())
+        .collect())
 }
 
 /// The directories of the skills the plugins bring, whether a plugin has
@@ -151,66 +311,22 @@ pub fn skills(config: &Config, home: &Home) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where a plugin is, and the programs of a kind it brings, as its manifest
-/// has them.
-fn programs(
-    home: &Home,
-    kind: Kind,
-    name: &str,
-    added: Option<&Plugin>,
-) -> Result<(PathBuf, BTreeMap<String, Brought>), Error> {
-    let dir = dir(home, name, added.and_then(|added| added.source.as_deref()));
-
-    let manifest = manifest(&dir)
-        .map_err(|why| Error::said(format!("the plugin {name}, in {}: {why}", dir.display())))?;
-
-    let programs = match kind {
-        Kind::Provider => manifest.providers,
-        Kind::Frontend => manifest.frontends,
-        Kind::Extension => manifest.extensions,
-    };
-
-    let mut programs = programs.unwrap_or_default();
-
-    let agreed = added
-        .and_then(|added| added.replaces.as_deref())
-        .unwrap_or_default();
-
-    for (program, brought) in &mut programs {
-        if let Some(replaces) = &mut brought.replaces {
-            if kind != Kind::Extension {
-                return Err(Error::said(format!(
-                    "the plugin {name}, in {}: {program} has replaces, which only an extension \
-                     has",
-                    dir.display()
-                )));
-            }
-
-            replaces.retain(|tool| agreed.contains(tool));
-        }
-    }
-
-    Ok((dir, programs))
-}
-
 /// Where a plugin is: the directory it was added from, or the copy of its
 /// repository rumbo keeps.
-fn dir(home: &Home, name: &str, source: Option<&str>) -> PathBuf {
+pub fn dir(home: &Home, name: &str, source: Option<&str>) -> PathBuf {
     match source {
         Some(source) if !remote(source) => PathBuf::from(source),
-        _ => home.data.join("plugins").join(name),
+        _ => copies(home).join(name),
     }
+}
+
+/// Where the copies of the repositories are kept.
+pub fn copies(home: &Home) -> PathBuf {
+    home.data.join("plugins")
 }
 
 /// Whether a source is the address of a Git repository, and not a
 /// directory.
-fn remote(source: &str) -> bool {
+pub fn remote(source: &str) -> bool {
     source.contains("://") || source.starts_with("git@")
-}
-
-fn manifest(dir: &Path) -> Result<Manifest, String> {
-    let written = fs::read_to_string(dir.join(MANIFEST))
-        .map_err(|error| format!("its {MANIFEST} could not be read: {error}"))?;
-
-    config::read(&written).map_err(|error| format!("{MANIFEST}: {error}"))
 }

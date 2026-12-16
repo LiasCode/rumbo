@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use rumbo_core::{Block, Message, OnText, Stop, ToolDef};
 use serde_json::Value;
 
-use crate::wire::Usage;
+use crate::wire::{Complete, Usage};
 
 /// What a provider is asked for one message of the model. The messages are
 /// the whole conversation, every time.
@@ -17,6 +17,13 @@ pub struct CompleteParams<'a> {
     /// The values chosen for the options the provider described, as an
     /// object. Their meaning is the provider's.
     pub options: Option<&'a Value>,
+}
+
+impl CompleteParams<'_> {
+    /// What a provider is sent, as it travels.
+    pub fn written(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&Complete::from(*self))
+    }
 }
 
 /// The model's message, and what the provider says of the request.

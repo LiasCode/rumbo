@@ -126,7 +126,7 @@ impl Setup {
     ) -> Result<String, String> {
         let _one = self.changing.lock().await;
 
-        let replaces = replacing(replaces);
+        let replaces = options::names(replaces);
 
         let changes = [ExtensionChange::Register {
             command,
@@ -207,7 +207,7 @@ fn change(
         ),
 
         (REPLACES, written) => {
-            let replaces = replacing(written);
+            let replaces = options::names(written);
 
             let said = format!(
                 "{REPLACES} = {}; they are in place of rumbo's own",
@@ -382,18 +382,4 @@ impl Tried {
 
         said.join("; ")
     }
-}
-
-/// The tools an extension replaces as a person writes them, separated by
-/// commas.
-fn replacing(written: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-
-    for name in written.split(',').map(str::trim) {
-        if !name.is_empty() && names.iter().all(|known| known != name) {
-            names.push(name.to_string());
-        }
-    }
-
-    names
 }

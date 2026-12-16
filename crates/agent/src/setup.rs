@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use rumbo_core::tools::Tools;
-use rumbo_extension::{Named, Own, Program};
+use rumbo_extension::{Extensions, Named, Own, Program};
 use rumbo_provider::Diagnostics;
 
 use crate::ambient;
 use crate::configuration::Configuration;
+use crate::functions::words;
 
 /// What is set for the providers and the extensions, whatever session uses
 /// them, as a person sees and changes it. Only the program knows what a
@@ -45,6 +46,24 @@ impl Setup {
             tools,
             changing: tokio::sync::Mutex::default(),
         }
+    }
+
+    /// Starts the provider `name` and stops it, which is the test that it
+    /// works.
+    pub async fn provider_starts(&self, name: &str) -> Result<(), String> {
+        self.known(name, &[]).await.map(drop)
+    }
+
+    /// Starts all the extensions there are and stops them, which is the
+    /// test that they work, and that the model can be given what they
+    /// declare together.
+    pub async fn extensions_start(&self) -> Result<(), String> {
+        let trying = Extensions::new(self.extension_says.clone(), str::to_string);
+        let started = trying.start(self.extensions()?, self.own()).await;
+
+        trying.close().await;
+
+        started.map(drop).map_err(words)
     }
 
     /// The extensions there are, as they are started.

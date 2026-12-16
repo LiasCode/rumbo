@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rumbo_agent::{
-    Change, Configuration, Error, Limits, Row, Section, Set, Settings, Source, serve,
+    Change, Configuration, Error, Limits, Row, Section, Set, Settings, Source, request, serve,
 };
 use rumbo_core::{Block, CancellationToken, OnText, Stop};
 use rumbo_provider::{
@@ -1289,6 +1289,29 @@ async fn a_request_that_does_not_fit_is_sent_again_after_a_summary() {
     assert!(
         heard.contains("The last step is not in the summary"),
         "{heard}"
+    );
+
+    // The request for the summary can be rebuilt as it was sent: what came
+    // before the step, and the question, with nothing of the step.
+    let id = answer["result"]["session"].as_str().unwrap();
+    let store = Store::new(data.path());
+    let sent = request(&store.entries(id).unwrap(), Some(2)).unwrap();
+    let params: Value = serde_json::from_str(&sent.params).unwrap();
+    let messages = params["messages"].as_array().unwrap();
+
+    assert!(sent.kept_limit);
+    assert_eq!(messages.len(), 1);
+    assert!(
+        !messages[0].to_string().contains("go on"),
+        "{}",
+        messages[0]
+    );
+    assert!(
+        messages[0]
+            .to_string()
+            .contains("Summarize this conversation"),
+        "{}",
+        messages[0]
     );
 
     // What does not fit even then ends the run, which says why.

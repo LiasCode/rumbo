@@ -23,7 +23,7 @@ use crate::configuration::CompactAt;
 const SUMMARIZE: &str = "[harness] The context is almost full. Summarize this conversation inside <summary></summary> tags, so that the work continues from the summary alone, without redoing anything and without being told again what matters. Preserve: (1) the objective, in the user's own words, and every constraint, preference, or decision the user stated; (2) what has been done so far: which files were created or changed and how, and which commands were run with what result; (3) problems that came up and how they were handled; (4) approaches that were tried or ruled out, and why; (5) exactly where the work stands now and what is left to do, in order; (6) details that are hard to reconstruct: paths, names, numbers, exact error messages. Be complete on these even at the cost of length, and brief on everything else. Do not call any tools while writing this summary; respond with text only.";
 
 /// Follows a summary made because the last step did not fit.
-const SHED: &str = "\n\nThe last step is not in the summary: the tool calls you had just made returned more than the context could hold, and they were dropped with their results. Do what you still need from that step again, in smaller pieces: read fewer lines at a time, and limit the output of commands.";
+pub(crate) const SHED: &str = "\n\nThe last step is not in the summary: the tool calls you had just made returned more than the context could hold, and they were dropped with their results. Do what you still need from that step again, in smaller pieces: read fewer lines at a time, and limit the output of commands.";
 
 const OPENED: &str = "<summary>";
 const CLOSED: &str = "</summary>";
@@ -219,7 +219,7 @@ fn compacted(summary: &str, objective: &Said) -> String {
 
 /// The conversation before the model's last message and what answered it,
 /// or nothing when that leaves none.
-fn without_last_step(messages: &[Message]) -> Option<&[Message]> {
+pub(crate) fn without_last_step(messages: &[Message]) -> Option<&[Message]> {
     let last = messages
         .iter()
         .rposition(|message| message.role == Role::Assistant)?;

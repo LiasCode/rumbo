@@ -23,8 +23,8 @@ what a task needs comes from the task and your instructions.
 [docs/glossary.md](docs/glossary.md) what its terms mean,
 [docs/protocol.md](docs/protocol.md) how to write a provider,
 [docs/frontend-protocol.md](docs/frontend-protocol.md) how to write a front
-end, and [docs/extension-protocol.md](docs/extension-protocol.md) how to
-write an extension.
+end, [docs/extension-protocol.md](docs/extension-protocol.md) how to write
+an extension, and [docs/plugins.md](docs/plugins.md) how to write a plugin.
 
 ## Use it
 
@@ -40,6 +40,9 @@ is any program that speaks the Agent Frontend Protocol:
 rumbo [flags] [objective]   # work on it, in the front end chosen
 rumbo serve [flags]         # be the host of the front end that started rumbo
 rumbo sessions              # the sessions of this directory, to continue with -s
+rumbo log <session>         # all that one holds
+rumbo request <session>     # what the model was last sent in it
+rumbo skills                # the skills the model is told of here
 rumbo help                  # the flags
 ```
 
@@ -99,15 +102,22 @@ does, added with its command:
 rumbo extension add notes python3 /path/to/rumbo/examples/extension.py
 ```
 
+A plugin brings programs and skills all at once, from a directory or a Git
+repository, as [examples/plugin](examples/plugin) does:
+
+```sh
+rumbo plugin add /path/to/rumbo/examples/plugin
+rumbo plugin show notes
+```
+
 rumbo gives the model your rights: it reads, writes, and runs commands as
 you, without asking and without a sandbox.
 
 ## What is not there yet
 
 - A provider of rumbo's own, and its terminal UI: a provider has to be
-  registered, or brought by a plugin already added, and the front end it
-  comes with is `plain`.
-- The commands `plugin`, `skills`, `log`, and `request`.
+  registered, or brought by a plugin, and the front end it comes with is
+  `plain`.
 - The `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:

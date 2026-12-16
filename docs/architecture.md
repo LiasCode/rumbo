@@ -245,6 +245,11 @@ the extension, before it is kept. It needs no session and no front end: the
 functions of the harness and the commands of the program are two ways to the
 same thing, and check and say the same.
 
+**Requests** (`request.rs`). What a provider was sent for a turn of a stored
+session, rebuilt from its entries with the code that sends requests. It is
+how a person sees what the model saw, and the proof that an entry is not
+missing.
+
 **Processes** (`processes.rs`). What the harness and the programs it
 started use of the machine, for a front end that shows several sessions to
 say what each costs.
@@ -268,8 +273,9 @@ and be its host, or be the host of the front end that started it, in a new
 session or one that is continued; or one of the commands below.
 
 **Sessions** (`sessions.rs`). The stored sessions, listed for a person or
-for a front end, renamed, and deleted. A harness is one session and does
-nothing with the others, so this is the program's.
+for a front end, renamed, and deleted; and what one holds, its entries and
+the requests they came from. A harness is one session and does nothing with
+the others, so this is the program's.
 
 **Commands** (`commands.rs`, `frontends.rs`). What is chosen, shown and
 changed from a terminal, with no session: rumbo's own settings, and the
@@ -294,6 +300,13 @@ end, and an extension are programs rumbo starts, found by name: the one the
 user registered with its command, or the one a plugin brings, with what the
 user chose for it over what it comes with. A plugin is a directory whose manifest
 says the programs it brings; it can bring skills, too.
+
+**Adding a plugin** (`installer.rs`). A plugin is added, or brought up to
+date, only when it fits beside what there is, its programs are built, and
+they start; otherwise everything is left as it was. So what a plugin brings
+works when it is there, and what it is told to replace is the user's word
+and not the plugin's. [plugins.md](plugins.md) says what a plugin is for
+whoever writes one.
 
 **Start** (`start.rs`). What a start uses: the session it
 continues, its provider with the model and the options chosen, and the

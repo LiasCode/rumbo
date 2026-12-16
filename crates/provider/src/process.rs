@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::connection::{Connection, Ending, GRACE};
 use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
-use crate::wire::{self, Description, Listing, WireBlock, WireMessage};
+use crate::wire::{self, Description, Listing, WireBlock};
 
 /// A provider process, spoken to over its stdin and stdout. It answers one
 /// request at a time; a [`crate::Pool`] keeps as many as the requests that
@@ -150,18 +150,9 @@ impl Provider for Process {
         params: CompleteParams<'_>,
         on_text: &mut OnText<'_>,
     ) -> Result<Completion, ProviderError> {
-        let request = wire::Complete {
-            model: params.model,
-            system: params.system,
-            messages: params.messages.iter().map(WireMessage::from).collect(),
-            tools: params.tools,
-            max_tokens: params.max_tokens,
-            options: params.options,
-        };
-
         let completed: wire::Completed = self
             .connection
-            .call(wire::COMPLETE, &request, on_text, None)
+            .call(wire::COMPLETE, &wire::Complete::from(params), on_text, None)
             .await?;
 
         Ok(Completion {

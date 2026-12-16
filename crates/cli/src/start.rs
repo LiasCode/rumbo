@@ -164,7 +164,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
 
     Ok(Start {
         settings,
-        chosen: Chosen { home },
+        chosen: Chosen::new(home),
         frontend,
     })
 }

@@ -8,7 +8,7 @@ use rumbo_agent::{
 use rumbo_provider::{Diagnostics, Listing, Pool};
 use serde_json::{Map, Value};
 
-use crate::config::{Config, Text};
+use crate::config::{Config, Plugin, Text};
 use crate::edit::{self, Edit};
 use crate::error::Error;
 use crate::home::Home;
@@ -19,13 +19,16 @@ use crate::system;
 /// What the file holds of a program.
 const COMMAND: &str = "command";
 const MODEL: &str = "model";
-const REPLACES: &str = "replaces";
+pub const REPLACES: &str = "replaces";
 pub const CONFIG: &str = "config";
 
 /// What the user chose, for the harness. The file is read each time, so
 /// what is changed in it, by rumbo or by hand, applies from then on.
 pub struct Chosen {
     pub home: Home,
+    /// A plugin that is taken as added, by its name, to see that it works
+    /// before it is.
+    trying: Option<(String, Plugin)>,
 }
 
 impl Configuration for Chosen {
@@ -218,8 +221,26 @@ impl Configuration for Chosen {
 }
 
 impl Chosen {
+    pub fn new(home: Home) -> Self {
+        Self { home, trying: None }
+    }
+
+    /// What the user chose, as it would be with one more plugin.
+    pub fn with(home: Home, name: String, plugin: Plugin) -> Self {
+        Self {
+            home,
+            trying: Some((name, plugin)),
+        }
+    }
+
     pub fn read(&self) -> Result<Config, String> {
-        Config::read(&self.home.config).map_err(words)
+        let mut config = Config::read(&self.home.config).map_err(words)?;
+
+        if let Some((name, plugin)) = &self.trying {
+            config.plugins.insert(name.clone(), Some(plugin.clone()));
+        }
+
+        Ok(config)
     }
 
     /// Takes out of the file what the user chose for the program of a kind
@@ -436,14 +457,7 @@ pub fn registrable(config: &Config, kind: Kind, name: &str) -> Result<(), Error>
     }
 
     // A front end names the commands of an extension after it.
-    let letters = |each: char| {
-        each.is_ascii_lowercase() || each.is_ascii_digit() || each == '_' || each == '-'
-    };
-
-    if kind == Kind::Extension
-        && !(name.starts_with(|first: char| first.is_ascii_lowercase())
-            && name.chars().all(letters))
-    {
+    if kind == Kind::Extension && !plugins::is_name(name) {
         return Err(Error::said(format!(
             "an extension's name is lowercase letters, digits, _ and -, starting with a letter, \
              not {name:?}"

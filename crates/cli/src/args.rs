@@ -1,5 +1,6 @@
 use crate::commands::{self, Asked};
 use crate::error::Error;
+use crate::installer::{self, Plugins};
 use crate::plugins::Kind;
 use crate::sessions::{self, Sessions};
 
@@ -11,12 +12,18 @@ Usage:
   rumbo serve [flags]         be the host for a front end on stdin/stdout
   rumbo sessions [-all]       list the sessions of this directory, or of every one; they
                               are renamed and deleted with rename, rm, and prune
+  rumbo log <session>         print the entries of a session, one JSON object to a line
+  rumbo request <session> [turn]
+                              print what the provider was sent for a turn, or the last
+  rumbo skills                the skills the model is told of here, and those left out
   rumbo config                what is chosen and what applies, and where each comes from
   rumbo system ...            show and set the settings of rumbo itself
   rumbo provider ...          add, show, and set providers: their model, configuration,
                               and options
   rumbo frontend ...          add, show, and set front ends
   rumbo extension ...         add, show, and set extensions, which give the model tools
+  rumbo plugin ...            add, show, update, and remove plugins, which bring programs
+                              and skills
   rumbo version               print the version
   rumbo help                  print this
 
@@ -40,9 +47,7 @@ RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 /// The commands the rumbo written in Go has that this one does not yet.
 /// They are refused by name, so that one of them is not taken for a task
 /// and given to the model.
-const LATER: [&str; 7] = [
-    "skills", "log", "request", "plugin", "provide", "attach", "extend",
-];
+const LATER: [&str; 3] = ["provide", "attach", "extend"];
 
 /// What rumbo is asked to do.
 #[derive(Debug, PartialEq)]
@@ -53,6 +58,8 @@ pub enum Command {
     Sessions(Sessions),
     /// Show or change what is chosen.
     Chosen(Asked),
+    /// Do something with the plugins.
+    Plugins(Plugins),
     /// Start a front end and be its host.
     Launch(Flags),
     /// Be the host of the front end that started rumbo.
@@ -87,6 +94,10 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
 
         "sessions" => sessions::parse(&args[1..]).map(Command::Sessions),
 
+        "log" => sessions::parse_log(&args[1..]).map(Command::Sessions),
+        "request" => sessions::parse_request(&args[1..]).map(Command::Sessions),
+        "skills" => commands::parse_skills(&args[1..]).map(Command::Chosen),
+        "plugin" => installer::parse(&args[1..]).map(Command::Plugins),
         "config" => commands::parse_config(&args[1..]).map(Command::Chosen),
         "system" => commands::parse_system(&args[1..]).map(Command::Chosen),
         "provider" => programs(Kind::Provider, args),
@@ -269,9 +280,9 @@ mod tests {
 
         // A command of the rumbo written in Go is not a task for the model.
         assert_eq!(
-            parsed(&["log", "ab12"]).unwrap_err(),
-            "rumbo log is not there yet in this version; to give \"log\" to the model as a \
-             task, run: rumbo -- log ab12"
+            parsed(&["attach", "tui"]).unwrap_err(),
+            "rumbo attach is not there yet in this version; to give \"attach\" to the model as a \
+             task, run: rumbo -- attach tui"
         );
     }
 

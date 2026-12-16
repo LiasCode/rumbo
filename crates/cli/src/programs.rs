@@ -73,6 +73,27 @@ pub fn own<'a>(config: &'a Config, kind: Kind, name: &str) -> Option<&'a Map<Str
     }
 }
 
+/// Whether the user registered a program of a kind as `name`, with a command
+/// of its own.
+pub fn is_registered(config: &Config, kind: Kind, name: &str) -> bool {
+    let command = match kind {
+        Kind::Provider => config
+            .providers
+            .get(name)
+            .and_then(|chosen| chosen.as_ref()?.command.as_ref()),
+        Kind::Frontend => config
+            .frontends
+            .get(name)
+            .and_then(|chosen| chosen.as_ref()?.command.as_ref()),
+        Kind::Extension => config
+            .extensions
+            .get(name)
+            .and_then(|chosen| chosen.as_ref()?.command.as_ref()),
+    };
+
+    command.is_some_and(|command| !command.is_empty())
+}
+
 /// Whether the file has the program of a kind called `name`: one the user
 /// registered, or what they chose for one that is there anyway.
 pub fn in_file(config: &Config, kind: Kind, name: &str) -> bool {
@@ -233,7 +254,7 @@ fn started(
 }
 
 /// A command with the rumbo executable where it names it.
-fn resolved(mut command: Vec<String>) -> Result<Vec<String>, Error> {
+pub fn resolved(mut command: Vec<String>) -> Result<Vec<String>, Error> {
     if !command.iter().any(|word| word == SELF) {
         return Ok(command);
     }
