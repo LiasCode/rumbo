@@ -502,6 +502,17 @@ fn a_line_a_process_died_writing_is_no_entry() {
 
     assert_eq!(store.entries(&id).unwrap().len(), 1);
 
+    // A write can stop in the middle of a UTF-8 character, too.
+    let mut torn = whole.as_bytes().to_vec();
+    torn.extend_from_slice(b"{\"seq\":2,\"text\":\"\xc3");
+    std::fs::write(&path, &torn).unwrap();
+
+    assert_eq!(store.log(&id).unwrap(), whole);
+    assert_eq!(store.entries(&id).unwrap().len(), 1);
+    let branch = store.branch(&id, 1).unwrap();
+    assert_eq!(store.log(&branch.id).unwrap(), whole);
+    assert_eq!(std::fs::read(&path).unwrap(), torn);
+
     // The next entry starts a line of its own.
     let session = store.open(&id).unwrap();
     let next = session
@@ -526,6 +537,15 @@ fn a_line_a_process_died_writing_is_no_entry() {
     };
 
     assert!(why.starts_with("line 2: "), "{why}");
+
+    // Invalid UTF-8 in a complete line must not be silently discarded.
+    torn.push(b'\n');
+    std::fs::write(&path, &torn).unwrap();
+    assert!(matches!(
+        store.open(&id),
+        Err(SessionError::Unreadable { .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), torn);
 }
 
 #[tokio::test]

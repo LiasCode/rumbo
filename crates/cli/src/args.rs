@@ -109,6 +109,10 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         "frontend" => programs(Kind::Frontend, args),
         "extension" => programs(Kind::Extension, args),
 
+        "attach" => Err(Error::said(
+            "rumbo attach is no longer available; use rumbo -f tui for the terminal UI or rumbo -f <name> for another front end",
+        )),
+
         "serve" => {
             let flags = flags(&args[1..])?;
 
@@ -277,6 +281,18 @@ mod tests {
 
         assert!(flags.resume && !flags.latest);
         assert_eq!(flags.objective, "sessions -c");
+    }
+
+    #[test]
+    fn the_old_attach_command_is_not_an_objective() {
+        let error = parsed(&["attach", "tui"]).unwrap_err();
+        assert!(error.contains("rumbo -f tui"));
+
+        let Ok(Command::Launch(flags)) = parsed(&["--", "attach", "tui"]) else {
+            panic!("the explicit objective was refused");
+        };
+
+        assert_eq!(flags.objective, "attach tui");
     }
 
     #[test]

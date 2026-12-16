@@ -140,16 +140,14 @@ impl Store {
         let dir = self.dir(from)?;
         let source = self.session(from)?;
         let path = dir.join(ENTRIES_FILE);
-        let (entries, _) = read_entries(&path)?;
+        let raw = whole_lines(&path)?;
+        let entries = decode_entries(&path, &raw)?;
 
         // The lines are copied as they are, so what this rumbo does not
         // know of an entry is kept.
         let taken = entries.iter().filter(|entry| entry.seq <= up_to).count();
 
-        let copied: String = fs::read_to_string(&path)?
-            .split_inclusive('\n')
-            .take(taken)
-            .collect();
+        let copied: String = raw.split_inclusive('\n').take(taken).collect();
 
         let created = clock::now();
 
@@ -498,6 +496,12 @@ fn new_id() -> String {
 /// it is no entry, and is left out of both.
 pub(crate) fn read_entries(path: &Path) -> Result<(Vec<Entry>, u64), SessionError> {
     let raw = whole_lines(path)?;
+    let entries = decode_entries(path, &raw)?;
+
+    Ok((entries, raw.len() as u64))
+}
+
+fn decode_entries(path: &Path, raw: &str) -> Result<Vec<Entry>, SessionError> {
     let mut entries = Vec::new();
 
     for (number, line) in raw.split_terminator('\n').enumerate() {
@@ -509,19 +513,24 @@ pub(crate) fn read_entries(path: &Path) -> Result<(Vec<Entry>, u64), SessionErro
         entries.push(entry);
     }
 
-    Ok((entries, raw.len() as u64))
+    Ok(entries)
 }
 
 /// The lines of a file that were written to their end. What comes after the
 /// last of them is of a process that died as it wrote, or is writing now.
 fn whole_lines(path: &Path) -> Result<String, SessionError> {
-    let mut raw = match fs::read_to_string(path) {
+    let mut raw = match fs::read(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
         Err(error) => return Err(error.into()),
     };
 
-    raw.truncate(raw.rfind('\n').map_or(0, |end| end + 1));
+    // A partial write can end inside a UTF-8 character.
+    let end = raw.iter().rposition(|&byte| byte == b'\n');
+    raw.truncate(end.map_or(0, |index| index + 1));
 
-    Ok(raw)
+    String::from_utf8(raw).map_err(|error| SessionError::Unreadable {
+        path: path.to_path_buf(),
+        why: error.utf8_error().to_string(),
+    })
 }

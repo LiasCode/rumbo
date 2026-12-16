@@ -12,7 +12,8 @@ use super::connection::GRACE;
 type Waiting = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
 
 pub struct Stdio {
-    outgoing: mpsc::UnboundedSender<Option<Value>>,
+    outgoing: mpsc::UnboundedSender<Value>,
+    close: watch::Sender<()>,
     waiting: Waiting,
     ended: watch::Receiver<bool>,
     pid: u32,
@@ -34,7 +35,8 @@ impl Stdio {
             mut stdin,
             stdout,
         } = piped(program, args, diagnostics)?;
-        let (outgoing, mut messages) = mpsc::unbounded_channel::<Option<Value>>();
+        let (outgoing, mut messages) = mpsc::unbounded_channel::<Value>();
+        let (close, mut closing) = watch::channel(());
         let (done, ended) = watch::channel(false);
         let waiting = Waiting::default();
         let replies = waiting.clone();
@@ -43,7 +45,7 @@ impl Stdio {
         // A single writer keeps concurrent calls and replies on separate lines.
         tokio::spawn(async move {
             let write = async move {
-                while let Some(Some(message)) = messages.recv().await {
+                while let Some(message) = messages.recv().await {
                     stdin.write_all(format!("{message}\n").as_bytes()).await?;
                 }
                 Ok::<_, std::io::Error>(())
@@ -65,7 +67,7 @@ impl Stdio {
                             }
                         };
                         if let Some(sender) = sender.upgrade() {
-                            let _ = sender.send(Some(answer));
+                            let _ = sender.send(answer);
                         }
                     } else if let Some(id) = id.as_i64()
                         && let Some(reply) = replies.lock().unwrap().remove(&id)
@@ -74,7 +76,13 @@ impl Stdio {
                     }
                 }
             };
-            tokio::select! { _ = read => {}, _ = write => {} }
+
+            // Shutdown must interrupt a blocked write, not wait behind it in the queue.
+            tokio::select! {
+                _ = closing.changed() => {},
+                _ = read => {},
+                _ = write => {},
+            }
 
             if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
                 rumbo_procgroup::kill(pid);
@@ -84,6 +92,7 @@ impl Stdio {
         });
         Ok(Self {
             outgoing,
+            close,
             waiting,
             ended,
             pid,
@@ -91,7 +100,7 @@ impl Stdio {
     }
 
     pub fn notify(&self, body: Value) -> Result<(), Failure> {
-        self.outgoing.send(Some(body)).map_err(|_| lost())
+        self.outgoing.send(body).map_err(|_| lost())
     }
 
     pub async fn request(&self, id: i64, body: Value) -> Result<Value, Failure> {
@@ -116,7 +125,7 @@ impl Stdio {
     }
 
     pub async fn close(&self) {
-        let _ = self.outgoing.send(None);
+        let _ = self.close.send(());
         self.over().await;
     }
 }
@@ -126,5 +135,25 @@ impl Drop for Stdio {
         if !*self.ended.borrow() {
             rumbo_procgroup::kill(self.pid);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_a_blocked_write() {
+        let server = Stdio::start("sleep", &["30".into()], Arc::new(|_| {})).unwrap();
+        server
+            .notify(json!({"text": "x".repeat(2 * 1024 * 1024)}))
+            .unwrap();
+        tokio::task::yield_now().await;
+
+        tokio::time::timeout(GRACE + Duration::from_secs(2), server.close())
+            .await
+            .expect("shutdown waited for the server to read stdin");
     }
 }
