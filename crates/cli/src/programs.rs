@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::io::{self, IsTerminal};
 
 use serde_json::{Map, Value};
 
@@ -30,7 +31,7 @@ pub struct Program {
 }
 
 /// The names of the programs of a kind there are: those the plugins bring,
-/// those the file names, and the front end rumbo comes with.
+/// those the file names, and the front ends rumbo comes with.
 pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String>, Error> {
     let mut names = plugins::names(config, home, kind)?;
 
@@ -40,14 +41,14 @@ pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String
 
         Kind::Frontend => {
             names.extend(config.frontends.keys().cloned());
-            names.insert(PLAIN.to_string());
+            names.extend(BuiltIn::ALL.map(|built_in| built_in.name().to_string()));
         }
     }
 
     Ok(names)
 }
 
-/// The program of a kind called `name`, of which the front end rumbo comes
+/// The program of a kind called `name`, of which a front end rumbo comes
 /// with has no command.
 pub fn program(config: &Config, home: &Home, kind: Kind, name: &str) -> Result<Program, Error> {
     match kind {
@@ -56,7 +57,7 @@ pub fn program(config: &Config, home: &Home, kind: Kind, name: &str) -> Result<P
 
         Kind::Frontend => Ok(match frontend(config, home, name)? {
             Frontend::Program(program) => program,
-            Frontend::Plain { config } => Program {
+            Frontend::BuiltIn { config, .. } => Program {
                 config,
                 ..Program::default()
             },
@@ -112,7 +113,7 @@ pub fn bringer(
     kind: Kind,
     name: &str,
 ) -> Result<Option<String>, Error> {
-    if kind == Kind::Frontend && name == PLAIN {
+    if kind == Kind::Frontend && BuiltIn::named(name).is_some() {
         return Ok(Some("rumbo".to_string()));
     }
 
@@ -163,9 +164,9 @@ pub fn replaced<'a>(config: &'a Config, name: &str) -> Option<&'a [String]> {
     (!replaces.is_empty()).then_some(replaces)
 }
 
-/// The front end called `name`. The one rumbo comes with is there without
-/// being registered, unless one is registered with a command under its
-/// name, which takes its place.
+/// The front end called `name`. Those rumbo comes with are there without
+/// being registered, unless one is registered with a command under the name
+/// of one, which takes its place.
 pub fn frontend(config: &Config, home: &Home, name: &str) -> Result<Frontend, Error> {
     let chosen = config.frontends.get(name).map(|chosen| match chosen {
         Some(chosen) => (chosen.command.clone(), chosen.config.clone()),
@@ -174,10 +175,11 @@ pub fn frontend(config: &Config, home: &Home, name: &str) -> Result<Frontend, Er
 
     let replaced = matches!(&chosen, Some((Some(command), _)) if !command.is_empty());
 
-    if name == PLAIN && !replaced {
+    if let Some(which) = BuiltIn::named(name).filter(|_| !replaced) {
         let set = chosen.and_then(|(_, set)| set);
 
-        return Ok(Frontend::Plain {
+        return Ok(Frontend::BuiltIn {
+            which,
             config: set.map(Value::Object),
         });
     }
@@ -185,15 +187,45 @@ pub fn frontend(config: &Config, home: &Home, name: &str) -> Result<Frontend, Er
     started(config, home, Kind::Frontend, name, chosen).map(Frontend::Program)
 }
 
-/// The front end rumbo comes with, which a start uses when no other is
-/// chosen.
-pub const PLAIN: &str = "plain";
+/// A front end rumbo comes with, which is part of this program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltIn {
+    /// For pipes and scripts.
+    Plain,
+    /// For a person at a terminal.
+    Tui,
+}
+
+impl BuiltIn {
+    pub const ALL: [Self; 2] = [Self::Plain, Self::Tui];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Tui => "tui",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|each| each.name() == name)
+    }
+
+    /// The one a start uses when no front end is chosen: the one for a
+    /// person when there is one, who reads and writes at the terminal.
+    pub fn fitting() -> Self {
+        match io::stdin().is_terminal() && io::stdout().is_terminal() {
+            true => Self::Tui,
+            false => Self::Plain,
+        }
+    }
+}
 
 /// A front end rumbo is the host of.
 #[derive(Debug, Clone)]
 pub enum Frontend {
-    /// The one rumbo comes with, which is part of this program.
-    Plain {
+    /// One rumbo comes with.
+    BuiltIn {
+        which: BuiltIn,
         /// What the user chose for it.
         config: Option<Value>,
     },

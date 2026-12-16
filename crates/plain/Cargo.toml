@@ -10,11 +10,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rumbo-client.workspace = true
 rumbo-jsonrpc.workspace = true
 
-serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "sync"] }
 
 [dev-dependencies]

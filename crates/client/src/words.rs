@@ -1,4 +1,4 @@
-//! The wording of what a run does, for a line of status.
+//! The wording of what a run does.
 
 use std::fmt;
 
@@ -6,24 +6,22 @@ use serde_json::Value;
 
 use crate::wire::{self, Event};
 
-/// The longest a line of status takes from a text.
+/// The longest a line takes from a text.
 const LINE_CHARS: usize = 160;
 
-/// Describes a tool call by the argument that identifies it: the command,
-/// the path, or the action.
-pub(crate) fn tool(name: &str, args: Option<&Value>) -> String {
-    let named = ["command", "path", "action"]
-        .iter()
-        .find_map(|key| args?.get(key)?.as_str());
+/// What a tool is called on, by the argument that identifies it: the
+/// command, the path, or the action.
+pub fn subject(args: Option<&Value>) -> Option<String> {
+    let args = args?;
 
-    match named {
-        Some(value) => format!("{name} {}", first_line(value)),
-        None => name.to_string(),
-    }
+    ["command", "path", "action"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str())
+        .map(first_line)
 }
 
-/// The first line of a text, shortened to fit a line of status.
-pub(crate) fn first_line(text: &str) -> String {
+/// The first line of a text, shortened to fit a line.
+pub fn first_line(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
 
     if line.chars().count() > LINE_CHARS {
@@ -37,7 +35,7 @@ pub(crate) fn first_line(text: &str) -> String {
 
 /// The tokens of a run, added up.
 #[derive(Debug, Default)]
-pub(crate) struct Usage {
+pub struct Tally {
     total: wire::Usage,
     /// The size of the conversation and of the model's context, as of the
     /// last answer that said.
@@ -45,7 +43,7 @@ pub(crate) struct Usage {
     window: u64,
 }
 
-impl Usage {
+impl Tally {
     /// Counts one answer of the model, as a `turn` event reports it.
     pub fn turn(&mut self, event: &Event) {
         if let Some(usage) = event.usage {
@@ -80,7 +78,7 @@ impl Usage {
     }
 }
 
-impl fmt::Display for Usage {
+impl fmt::Display for Tally {
     /// What a provider took as new input is all of a request it did not
     /// read from its cache, whether it wrote that to the cache or not.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

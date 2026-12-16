@@ -21,6 +21,7 @@ rumbo-frontend.workspace = true
 rumbo-plain.workspace = true
 rumbo-provider.workspace = true
 rumbo-session.workspace = true
+rumbo-tui.workspace = true
 
 chrono.workspace = true
 serde.workspace = true

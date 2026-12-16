@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 rumbo-agent = { path = "crates/agent" }
+rumbo-client = { path = "crates/client" }
 rumbo-core = { path = "crates/core" }
 rumbo-extension = { path = "crates/extension" }
 rumbo-files = { path = "crates/files" }
@@ -24,11 +25,13 @@ rumbo-plain = { path = "crates/plain" }
 rumbo-procgroup = { path = "crates/procgroup" }
 rumbo-provider = { path = "crates/provider" }
 rumbo-session = { path = "crates/session" }
+rumbo-tui = { path = "crates/tui" }
 
 async-trait = "0.1.92"
 base64 = "0.23.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 command-fds = { version = "0.3.4", features = ["tokio"] }
+crossterm = "0.29.0"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = "2.4.11"
 memchr = "2.8.4"
@@ -40,4 +43,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
 tokio-util = "0.7.20"
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+vt100 = "0.18.1"
 yaml-edit = { version = "0.3.6", default-features = false }

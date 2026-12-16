@@ -1,9 +1,9 @@
+use rumbo_client::wire::{self, Event, RunParams};
+use rumbo_client::{Error, Tally, first_line, subject};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use crate::connection::{Error, Host, Step};
-use crate::render;
-use crate::wire::{self, Event, RunParams};
+use crate::connection::{Host, Step};
 
 /// The exit code of a run that the person cancelled, which is the one a
 /// shell gives a program the terminal's interrupt ended.
@@ -121,7 +121,7 @@ where
     /// Follows one run to its end, and returns the exit code it ends the
     /// program with. An interrupt cancels it.
     async fn run(&mut self, params: &RunParams<'_>) -> Result<i32, Error> {
-        let mut usage = render::Usage::default();
+        let mut usage = Tally::default();
         let id = self.host.start(params).await?;
 
         let result = loop {
@@ -224,13 +224,18 @@ where
             }
 
             wire::EVENT_TOOL_STARTED => {
-                let call = render::tool(&event.name, event.args.as_ref());
+                let name = &event.name;
 
-                self.line(&format!("> {call}")).await?;
+                let call = match subject(event.args.as_ref()) {
+                    Some(subject) => format!("> {name} {subject}"),
+                    None => format!("> {name}"),
+                };
+
+                self.line(&call).await?;
             }
 
             wire::EVENT_TOOL_FINISHED if event.failed => {
-                let why = render::first_line(&event.result);
+                let why = first_line(&event.result);
 
                 self.line(&format!("  failed: {why}")).await?;
             }

@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::config::{self, Config};
 use crate::error::Error;
 use crate::home::Home;
-use crate::programs::PLAIN;
+use crate::programs::BuiltIn;
 
 /// The file at a plugin's root that says what it brings.
 pub const MANIFEST: &str = "plugin.yaml";
@@ -83,7 +83,7 @@ impl Manifest {
                     ));
                 }
 
-                if kind == Kind::Frontend && name == PLAIN {
+                if kind == Kind::Frontend && BuiltIn::named(name).is_some() {
                     return Err(format!(
                         "rumbo comes with a {called} called {name}, so a plugin cannot bring one"
                     ));

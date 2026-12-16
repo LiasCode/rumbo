@@ -60,8 +60,8 @@ Each program is named as a plugin is, and has:
 | `replaces` | For an extension only: the tools of rumbo's own, such as `bash`, that it asks to take the place of. See [Replacing a tool](#replacing-a-tool). |
 
 A key rumbo does not know, in the manifest or in a program, is refused, so
-that a misspelled one is not ignored. A front end cannot be called `plain`,
-which is the one rumbo comes with.
+that a misspelled one is not ignored. A front end cannot be called `tui` or
+`plain`, which are the ones rumbo comes with.
 
 **Skills** need nothing in the manifest: each directory in `skills/` that
 has a `SKILL.md` is one, in the [Agent Skills](https://agentskills.io)

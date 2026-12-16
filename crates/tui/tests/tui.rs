@@ -1,0 +1,724 @@
+//! The terminal front end, as its host and the person at the terminal see
+//! it. What it writes is read by a terminal, so a test sees what a person
+//! does.
+
+use std::io::{self, Write};
+use std::num::NonZero;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rumbo_tui::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use rumbo_tui::{Error, Terminal, run};
+use serde_json::{Value, json};
+use tokio::io::{
+    AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
+};
+use tokio::sync::mpsc;
+
+const COLUMNS: NonZero<u16> = NonZero::new(50).unwrap();
+const WIDER: NonZero<u16> = NonZero::new(60).unwrap();
+const ROWS: NonZero<u16> = NonZero::new(24).unwrap();
+
+/// A host by hand, at the other end of the front end's connection.
+struct Host {
+    lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
+    writer: WriteHalf<DuplexStream>,
+}
+
+impl Host {
+    async fn send(&mut self, mut message: Value) {
+        message["jsonrpc"] = json!("2.0");
+
+        self.writer
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    /// The next message of the front end, or nothing once it is gone.
+    async fn next(&mut self) -> Option<Value> {
+        let line = soon(self.lines.next_line()).await.unwrap()?;
+
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    /// Waits for a request, and returns its id and its params.
+    async fn asked(&mut self, method: &str) -> (i64, Value) {
+        let request = self.next().await.expect("the front end is gone");
+
+        assert_eq!(request["method"], method, "{request}");
+
+        (
+            request["id"].as_i64().unwrap_or_default(),
+            request["params"].clone(),
+        )
+    }
+
+    async fn answer(&mut self, id: i64, result: Value) {
+        self.send(json!({"id": id, "result": result})).await;
+    }
+
+    async fn refuse(&mut self, id: i64, why: &str) {
+        self.send(json!({"id": id, "error": {"code": -32603, "message": why}}))
+            .await;
+    }
+
+    /// Says what the front end is attached to, and answers that nothing was
+    /// asked before.
+    async fn hello(&mut self, attached: Value) {
+        let mut params = json!({
+            "protocol": 3,
+            "dir": "/work",
+            "provider": "canned",
+            "model": "small",
+            "functions": [
+                {"name": "status", "description": "Show the session"},
+                {"name": "things", "lists": true},
+                {"name": "levels", "lists": true, "params": [{"name": "thing"}]},
+                {"name": "use", "description": "Choose one", "params": [
+                    {"name": "thing", "values": "things"},
+                    {"name": "level", "values": "levels", "description": "how much"},
+                ]},
+                {"name": "remove", "confirm": "It cannot be undone."},
+                {"name": "quit"},
+            ],
+        });
+
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(attached.as_object().unwrap().clone());
+
+        self.send(json!({"id": 1, "method": "initialize", "params": params}))
+            .await;
+
+        let hello = self.next().await.unwrap();
+
+        assert_eq!(hello["result"], json!({"protocol": 3, "name": "tui"}));
+
+        let (recall, _) = self.asked("recall").await;
+
+        self.answer(recall, json!({"asked": ["before\nthat", "long before"]}))
+            .await;
+    }
+
+    /// Closes the connection, and waits for the front end to end with the
+    /// person still at the terminal.
+    async fn leaves(self, person: Person) {
+        drop(self);
+        soon(person.events.closed()).await;
+    }
+
+    async fn described(&mut self, described: Value) {
+        let (id, _) = self.asked("describe").await;
+
+        self.answer(id, described).await;
+    }
+
+    async fn event(&mut self, run: i64, mut event: Value) {
+        event["run"] = json!(run);
+        event["session"] = json!("ab12cd34");
+
+        self.send(json!({"method": "event", "params": event})).await;
+    }
+
+    async fn ended(&mut self, run: i64, status: &str) {
+        self.answer(run, json!({"status": status, "session": "ab12cd34"}))
+            .await;
+    }
+}
+
+/// Waits for what the test expects to happen, and fails when it does not.
+async fn soon<T>(expected: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), expected)
+        .await
+        .expect("it did not happen")
+}
+
+/// The terminal what the front end writes goes to.
+#[derive(Clone)]
+struct Shown(Arc<Mutex<vt100::Parser>>);
+
+impl Write for Shown {
+    fn write(&mut self, written: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().process(written);
+
+        Ok(written.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shown {
+    /// What is on the screen, without the blanks at its end.
+    fn now(&self) -> String {
+        self.0.lock().unwrap().screen().contents()
+    }
+
+    /// The text before the cursor in its row.
+    fn before_cursor(&self) -> String {
+        let terminal = self.0.lock().unwrap();
+        let (row, column) = terminal.screen().cursor_position();
+
+        terminal
+            .screen()
+            .contents_between(row, 0, row, column)
+            .trim_end_matches('\n')
+            .to_string()
+    }
+}
+
+/// A person at the terminal.
+struct Person {
+    events: mpsc::Sender<Event>,
+    shown: Shown,
+}
+
+impl Person {
+    async fn press(&self, code: KeyCode) {
+        self.press_with(KeyModifiers::NONE, code).await;
+    }
+
+    async fn press_with(&self, modifiers: KeyModifiers, code: KeyCode) {
+        let key = KeyEvent::new(code, modifiers);
+
+        self.events.send(Event::Key(key)).await.unwrap();
+    }
+
+    async fn types(&self, text: &str) {
+        for each in text.chars() {
+            self.press(KeyCode::Char(each)).await;
+        }
+    }
+
+    /// Writes a line and sends it.
+    async fn says(&self, text: &str) {
+        self.types(text).await;
+        self.press(KeyCode::Enter).await;
+    }
+
+    /// Waits until the screen has `expected`.
+    async fn sees(&self, expected: &str) {
+        self.waits(expected, |now| now.contains(expected)).await;
+    }
+
+    async fn waits(&self, expected: &str, until: impl Fn(&str) -> bool) {
+        for _ in 0..500 {
+            if until(&self.shown.now()) {
+                return;
+            }
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        panic!("{expected:?} is not what is shown:\n{}", self.shown.now());
+    }
+}
+
+/// Runs the front end with a person at its terminal and `host` at the other
+/// end of its connection, and returns how it ended, and what it left.
+async fn stage<F>(story: impl FnOnce(Host, Person) -> F) -> (Result<i32, Error>, String)
+where
+    F: Future<Output = ()>,
+{
+    let (front_end, hosts) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = tokio::io::split(front_end);
+    let (host_reader, host_writer) = tokio::io::split(hosts);
+    let (events, pressed) = mpsc::channel(16);
+
+    let shown = Shown(Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLUMNS, 0))));
+
+    let terminal = Terminal {
+        out: shown.clone(),
+        size: (COLUMNS.get(), ROWS.get()),
+        events: pressed,
+    };
+
+    let told = story(
+        Host {
+            lines: BufReader::new(host_reader).lines(),
+            writer: host_writer,
+        },
+        Person {
+            events,
+            shown: shown.clone(),
+        },
+    );
+
+    let (ended, ()) = tokio::join!(run(reader, writer, terminal), told);
+
+    (ended, shown.now())
+}
+
+const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+const RULE: &str = "─────────────────────────────────────────────────";
+
+#[tokio::test]
+async fn a_run_is_shown_as_it_happens_and_stays_above_the_composer() {
+    let (ended, left) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "fix the test"})).await;
+
+        let (run, asked) = host.asked("run").await;
+
+        assert_eq!(asked, json!({"objective": "fix the test"}));
+
+        host.described(json!({})).await;
+
+        host.event(run, json!({"type": "text", "text": "Let me **lo"}))
+            .await;
+        person.sees("● Let me **lo\n").await;
+        person.sees("working 0s · esc to stop").await;
+
+        host.event(run, json!({"type": "text", "text": "ok** at what the test says of it first.\n\n- one\n"}))
+            .await;
+        host.event(run, json!({"type": "tool_started", "name": "bash", "args": {"command": "cargo test\necho"}}))
+            .await;
+        host.event(run, json!({"type": "tool_progress", "name": "bash", "text": "compiling\nlinking"}))
+            .await;
+        person.sees("● bash cargo test\n  ⎿  linking\n").await;
+
+        host.event(run, json!({"type": "tool_finished", "name": "bash", "result": "\u{1b}[31m1\u{1b}[0m\n2\n3\n4\n5\n6\n", "failed": true}))
+            .await;
+        host.event(run, json!({"type": "turn", "usage": {"input": 5}, "context": 50_000, "window": 200_000}))
+            .await;
+        host.event(run, json!({"type": "something new", "text": "not shown"})).await;
+        host.event(run, json!({"type": "text", "text": "Done."})).await;
+        host.ended(run, "done").await;
+
+        person.sees("context 25% of 200k").await;
+
+        assert_eq!(
+            person.shown.now(),
+            format!(
+                "  rumbo in /work\n\
+                 \n\
+                 > fix the test\n\
+                 \n\
+                 ● Let me look at what the test says of it first.\n\
+                 \n\
+                 \x20 - one\n\
+                 \n\
+                 ● bash cargo test\n\
+                 \x20 ⎿  1\n\
+                 \x20    2\n\
+                 \x20    3\n\
+                 \x20    4\n\
+                 \x20    … 2 more lines\n\
+                 \n\
+                 ● Done.\n\
+                 \n\
+                 {RULE}\n\
+                 > ask for something, or / for the commands\n\
+                 {RULE}\n\
+                 \x20 canned/small · context 25% of 200k"
+            )
+        );
+
+        // The same key leaves, once the person was told so.
+        person.press_with(CONTROL, KeyCode::Char('c')).await;
+        person.sees("ctrl+c again to leave").await;
+        person.press_with(CONTROL, KeyCode::Char('c')).await;
+
+        assert_eq!(host.next().await, None);
+    })
+    .await;
+
+    assert_eq!(ended.unwrap(), 0);
+
+    // Nothing of what was drawn is left but the conversation.
+    assert!(
+        left.ends_with("\n● Done.\n\n  go on with: rumbo -s ab12cd34"),
+        "{left}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_is_told_something_more_and_stopped() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({})).await;
+
+        person.says("go").await;
+
+        let (run, asked) = host.asked("run").await;
+
+        assert_eq!(asked, json!({"objective": "go"}));
+
+        person.says("and quickly").await;
+
+        let (steer, told) = host.asked("steer").await;
+
+        assert_eq!(told, json!({"run": run, "text": "and quickly"}));
+
+        host.answer(steer, json!({})).await;
+        person.sees("> and quickly\n").await;
+
+        // What could not be told is the person's again.
+        person.says("too late").await;
+
+        let (steer, _) = host.asked("steer").await;
+
+        host.refuse(steer, "the run ended first").await;
+        person.sees("it was not told: the run ended first").await;
+        person.sees(&format!("{RULE}\n> too late\n{RULE}")).await;
+
+        person.press(KeyCode::Esc).await;
+
+        let cancel = host.next().await.unwrap();
+
+        assert_eq!(cancel["method"], "cancel");
+        assert_eq!(cancel["params"], json!({"run": run}));
+
+        host.event(run, json!({"type": "tool_started", "name": "wait"}))
+            .await;
+        host.ended(run, "cancelled").await;
+        person
+            .sees("● wait\n  ⎿  did not return\n\n  stopped\n")
+            .await;
+
+        // A run the host does not take gives back what it was asked.
+        person.press(KeyCode::Enter).await;
+
+        let (run, _) = host.asked("run").await;
+
+        host.refuse(run, "no model is chosen").await;
+        person.sees("  no model is chosen\n").await;
+        person.sees(&format!("{RULE}\n> too late\n{RULE}")).await;
+
+        person.press_with(CONTROL, KeyCode::Char('c')).await;
+        person.says("/continue").await;
+
+        let (_, asked) = host.asked("run").await;
+
+        assert_eq!(asked, json!({"resume": true}));
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn a_command_is_completed_with_what_there_is_and_done() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+
+        host.described(json!({
+            "offers": {"functions": [{"name": "login"}, {"name": "status"}]},
+            "extensions": [{"name": "notes", "functions": [{"name": "forget"}]}],
+        }))
+        .await;
+
+        // Those that only list are no commands.
+        person.types("/").await;
+        person.sees("provider-status\n  1 of 9").await;
+        person.press(KeyCode::Up).await;
+        person.sees("› notes-forget\n  9 of 9").await;
+        assert!(!person.shown.now().contains("things"));
+
+        person.types("us").await;
+        person.sees("› use              Choose one").await;
+        person.press(KeyCode::Enter).await;
+
+        let (id, asked) = host.asked("invoke").await;
+
+        assert_eq!(
+            asked,
+            json!({"target": "host", "name": "things", "params": {}})
+        );
+
+        host.answer(
+            id,
+            json!({"values": [
+                {"value": "alpha", "label": "The first"},
+                {"value": "beta"},
+            ]}),
+        )
+        .await;
+
+        // Nothing is chosen until the person does, or writes part of it.
+        person.sees("  alpha  The first\n  beta").await;
+        person.types("be").await;
+        person.sees("› beta").await;
+        person.press(KeyCode::Tab).await;
+
+        // What the next one takes depends on it.
+        let (id, asked) = host.asked("invoke").await;
+
+        assert_eq!(asked["name"], "levels");
+        assert_eq!(asked["params"], json!({"thing": "beta"}));
+
+        host.answer(id, json!({"values": [{"value": "low"}, {"value": "high"}]}))
+            .await;
+        person.sees("  low\n  high").await;
+        assert_eq!(person.shown.before_cursor(), "> /use beta ");
+
+        person.press(KeyCode::Down).await;
+        person.press(KeyCode::Down).await;
+        person.sees("› high").await;
+        person.press(KeyCode::Enter).await;
+
+        let (id, asked) = host.asked("invoke").await;
+
+        assert_eq!(
+            asked,
+            json!({"target": "host", "name": "use", "params": {"thing": "beta", "level": "high"}})
+        );
+
+        // The provider changed, so what it offers is asked again.
+        host.answer(
+            id,
+            json!({
+                "text": "using beta",
+                "state": {"dir": "/work", "provider": "other", "model": "big"},
+            }),
+        )
+        .await;
+        host.described(json!({})).await;
+        person.sees("> /use beta high\n\n  using beta\n").await;
+        person.sees("  other/big").await;
+
+        // What is wrong is said, and stays to be put right.
+        person.says("/nothing").await;
+        person.sees("there is no command /nothing").await;
+        person.sees(&format!("{RULE}\n> /nothing\n{RULE}")).await;
+        person.press_with(CONTROL, KeyCode::Char('u')).await;
+
+        // A path is no command.
+        person.says("/etc/hosts is wrong").await;
+
+        let (_, asked) = host.asked("run").await;
+
+        assert_eq!(asked, json!({"objective": "/etc/hosts is wrong"}));
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn a_person_is_asked_and_answers_or_does_not() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({"offers": {"functions": [{"name": "login"}]}}))
+            .await;
+
+        person.sees("canned/small").await;
+        person.says("/login").await;
+
+        let (login, asked) = host.asked("invoke").await;
+
+        assert_eq!(
+            asked,
+            json!({"target": "provider", "name": "login", "params": {}})
+        );
+
+        let ask = |id: i64, secret: bool| {
+            json!({"id": id, "method": "ask", "params": {
+                "invoke": login, "text": "The code?", "secret": secret,
+            }})
+        };
+
+        host.send(json!({"method": "event", "params": {
+            "type": "text", "invoke": login, "text": "Open the page",
+        }}))
+        .await;
+        host.send(ask(70, true)).await;
+        person.sees("  Open the page\n\n").await;
+        person.sees("The code?\n> \n").await;
+
+        // A secret is not shown, now or later.
+        person.types("4711").await;
+        person.sees("> ••••\n").await;
+        person.press(KeyCode::Enter).await;
+
+        let reply = host.next().await.unwrap();
+
+        assert_eq!(
+            (&reply["id"], &reply["result"]),
+            (&json!(70), &json!({"text": "4711"}))
+        );
+        person.sees("The code? (not shown)").await;
+        assert!(!person.shown.now().contains("4711"));
+
+        host.send(ask(71, false)).await;
+        person.sees("The code?\n> \n").await;
+        person.press(KeyCode::Esc).await;
+
+        let reply = host.next().await.unwrap();
+
+        assert_eq!(reply["id"], 71);
+        assert!(reply["error"].is_object());
+
+        // A question of what nobody follows is not shown.
+        host.send(json!({"id": 72, "method": "ask", "params": {"run": 99, "text": "Sure?"}}))
+            .await;
+        assert!(host.next().await.unwrap()["error"].is_object());
+
+        // One whose function ended is gone with it.
+        host.send(ask(73, false)).await;
+        person.sees("The code?\n> \n").await;
+        host.answer(login, json!({})).await;
+        person.sees("  done\n").await;
+        person.sees("> ask for something").await;
+
+        // What cannot be undone is done once the person agrees.
+        person.says("/remove").await;
+        person.sees("It cannot be undone.\n").await;
+        person.press(KeyCode::Char('n')).await;
+        person.sees("nothing was done").await;
+        person.says("/remove").await;
+        person.sees("It cannot be undone.\n").await;
+        person.press(KeyCode::Char('y')).await;
+
+        let (_, asked) = host.asked("invoke").await;
+
+        assert_eq!(asked["name"], "remove");
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    // The host went away, which the person did not ask for.
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn what_is_written_is_changed_and_brought_back() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({})).await;
+
+        person.types("now\\").await;
+        person.press(KeyCode::Enter).await;
+        person.types("ten").await;
+        person.press_with(KeyModifiers::ALT, KeyCode::Enter).await;
+        person
+            .events
+            .send(Event::Paste("a\r\n\tb\u{1b}[2J".to_string()))
+            .await
+            .unwrap();
+        person
+            .sees(&format!("{RULE}\n> now\n  ten\n  a\n      b\n{RULE}"))
+            .await;
+
+        // Above the first line is what was asked before, and under the last
+        // of that, what was being written.
+        for _ in 0..4 {
+            person.press(KeyCode::Up).await;
+        }
+
+        person
+            .sees(&format!("{RULE}\n> before\n  that\n{RULE}"))
+            .await;
+        person.press(KeyCode::Down).await;
+        person.sees(&format!("{RULE}\n> now\n  ten\n")).await;
+
+        // It is never taller than its share of the terminal.
+        person
+            .events
+            .send(Event::Paste("\n".repeat(40) + "end"))
+            .await
+            .unwrap();
+        person.sees(&format!("  end\n{RULE}\n  canned/small")).await;
+        person.press_with(CONTROL, KeyCode::Char('c')).await;
+
+        let words = "one two three four five six seven eight nine";
+
+        // In a terminal of another size it is all drawn again in its place.
+        person.types(words).await;
+        person.sees(words).await;
+        person
+            .shown
+            .0
+            .lock()
+            .unwrap()
+            .screen_mut()
+            .set_size(ROWS, WIDER);
+        person
+            .events
+            .send(Event::Resize(WIDER.get(), ROWS.get()))
+            .await
+            .unwrap();
+
+        let rule = "─".repeat(59);
+
+        person
+            .sees(&format!("\n{rule}\n> {}\n{rule}\n", words))
+            .await;
+
+        let now = person.shown.now();
+
+        assert_eq!(now.matches(words).count(), 1, "{now}");
+        assert_eq!(now.matches("canned/small").count(), 1, "{now}");
+
+        person.press_with(CONTROL, KeyCode::Char('u')).await;
+        person.press_with(CONTROL, KeyCode::Char('d')).await;
+
+        assert_eq!(host.next().await, None);
+    })
+    .await;
+
+    assert_eq!(ended.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_session_that_is_continued_is_shown_as_it_was() {
+    let (ended, left) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"session": "ab12cd34", "title": "the test", "resume": true}))
+            .await;
+
+        let (history, _) = host.asked("history").await;
+
+        host.answer(
+            history,
+            json!({"events": [
+                {"type": "objective", "text": "fix it", "files": ["/a.png"]},
+                {"type": "text", "text": "Fixed."},
+                {"type": "ended", "status": "done"},
+                {"type": "objective", "text": "again"},
+                {"type": "tool_started", "name": "read", "args": {"path": "a.rs"}},
+                {"type": "ended", "status": "failed", "text": "no answer"},
+            ]}),
+        )
+        .await;
+
+        let (run, asked) = host.asked("run").await;
+
+        assert_eq!(asked, json!({"resume": true}));
+
+        host.described(json!({})).await;
+        host.ended(run, "done").await;
+        person
+            .waits("the run to end", |now| !now.contains("working"))
+            .await;
+        person.says("/quit").await;
+
+        let (_, asked) = host.asked("invoke").await;
+
+        assert_eq!(asked["name"], "quit");
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    // This time the person asked for it.
+    assert_eq!(ended.unwrap(), 0);
+
+    assert_eq!(
+        left,
+        "  rumbo in /work\n  the test\n\
+         \n> fix it\n  /a.png\n\
+         \n● Fixed.\n\
+         \n> again\n\
+         \n● read a.rs\n  ⎿  did not return\n\
+         \n  no answer\n\
+         \n> /quit\n\
+         \n  go on with: rumbo -s ab12cd34"
+    );
+}

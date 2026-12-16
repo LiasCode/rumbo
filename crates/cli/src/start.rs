@@ -11,7 +11,7 @@ use crate::chosen::Chosen;
 use crate::config::Config;
 use crate::error::Error;
 use crate::home::Home;
-use crate::programs::{self, Frontend, PLAIN, Program};
+use crate::programs::{self, BuiltIn, Frontend, Program};
 use crate::system;
 
 /// What a start of rumbo uses, worked out from the command line, what the
@@ -62,7 +62,11 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         (true, _, _) => None,
         (false, Some(name), _) => Some(programs::frontend(&config, &home, &name)?),
         (false, None, Some(name)) => Some(programs::frontend(&config, &home, &name.0)?),
-        (false, None, None) => Some(programs::frontend(&config, &home, PLAIN)?),
+        (false, None, None) => Some(programs::frontend(
+            &config,
+            &home,
+            BuiltIn::fitting().name(),
+        )?),
     };
 
     // A new session starts with the default provider, and one that is
@@ -155,7 +159,7 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         objective: Some(flags.objective).filter(|objective| !objective.is_empty()),
         resume: flags.resume,
         frontend: match &frontend {
-            Some(Frontend::Plain { config }) => config.clone(),
+            Some(Frontend::BuiltIn { config, .. }) => config.clone(),
             Some(Frontend::Program(program)) => program.config.clone(),
             None => None,
         },

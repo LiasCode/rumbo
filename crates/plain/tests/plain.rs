@@ -377,7 +377,7 @@ async fn a_host_it_cannot_be_the_front_end_of_is_told_why() {
     })
     .await;
 
-    assert!(matches!(ended, Err(Error::Version { host: 4 })));
+    assert!(matches!(ended, Err(Error::Version { host: 4, .. })));
 
     // A host that goes away is not a run that ended.
     let (ended, _) = stage(SILENT, true, async |mut host: Host, _person| {

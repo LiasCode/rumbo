@@ -343,7 +343,7 @@ and stdout. {self} in the command is the rumbo executable. It is started before
 anything is kept of it, which is the test that it works.";
 
 const FRONTEND_USAGE: &str = "usage:
-  rumbo frontend list                               the ones there are: yours, the plugins', and plain
+  rumbo frontend list                               the ones there are: yours, the plugins', and rumbo's
   rumbo frontend show <name>                        how it is started, and what is set for it
   rumbo frontend set <name> <field>=<value>...      a field of its configuration, which it checks when
                                                     it starts; an empty value gives one back

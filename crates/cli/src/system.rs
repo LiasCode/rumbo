@@ -55,7 +55,7 @@ const SETTINGS: [Setting; 6] = [
     Setting {
         name: FRONTEND,
         help: "front end to start",
-        unset: "plain",
+        unset: "tui at a terminal, else plain",
         takes: Takes::Program(Kind::Frontend),
     },
     Setting {

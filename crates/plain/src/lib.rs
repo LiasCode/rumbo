@@ -4,12 +4,11 @@
 //!
 //! It is a front end like any other: all it knows of rumbo is the Agent
 //! Frontend Protocol (`docs/frontend-protocol.md`), which it speaks over
-//! the streams it is given, and nothing of the layers a host is made of.
+//! the streams it is given (`rumbo-client`), and nothing of the layers a
+//! host is made of.
 
 mod connection;
 mod plain;
-mod render;
-mod wire;
 
-pub use connection::Error;
 pub use plain::{Terminal, run};
+pub use rumbo_client::Error;

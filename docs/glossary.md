@@ -105,8 +105,17 @@ worked.
 **Front end.** The program a person uses: it sends objectives and shows
 what the agent does. The host speaks the Agent Frontend Protocol with it.
 
-**plain.** The front end rumbo comes with, for pipes and scripts: the
+**tui.** The front end rumbo comes with for a person at a terminal: the
+conversation, a composer, and commands.
+
+**plain.** The front end rumbo comes with for pipes and scripts: the
 model's text on stdout, and what happens meanwhile on stderr.
+
+**Composer.** Where a person writes in a front end.
+
+**Command.** In a front end, a line that starts with a slash and asks for a
+function of the host, of the provider, or of an extension, instead of giving
+the model a task.
 
 **Host.** The process that runs the loop for a front end, and owns the
 session, the tools, and the providers. It shows nothing itself.

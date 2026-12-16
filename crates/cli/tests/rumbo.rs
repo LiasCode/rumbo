@@ -970,7 +970,7 @@ async fn what_is_chosen_is_shown_and_set_from_the_command_line() {
 
     assert_eq!(
         done(&home, &["frontend", "list"]).await,
-        "mine   /mine -x\nplain  built in"
+        "mine   /mine -x\nplain  built in\ntui    built in"
     );
 
     assert_eq!(
@@ -1106,11 +1106,15 @@ async fn what_is_wrong_is_said_before_anything_starts() {
             "rumbo: effort is one of: low, high; got \"huge\"\n".to_string(),
         ),
         (
-            vec!["-f", "tui", "go"],
+            vec!["-f", "gui", "go"],
             format!(
-                "rumbo: the front end \"tui\" is not registered: {config} has no frontends.tui, \
+                "rumbo: the front end \"gui\" is not registered: {config} has no frontends.gui, \
                  and no plugin brings it\n"
             ),
+        ),
+        (
+            vec!["-f", "tui", "go"],
+            "rumbo: the front end tui needs a terminal; -f plain works without one\n".to_string(),
         ),
     ] {
         assert_eq!(refused(home.said(&args).await), why, "{args:?}");
@@ -1182,10 +1186,10 @@ async fn help_and_version_need_nothing() {
     assert_eq!(code, Some(0));
     assert!(said.starts_with("rumbo - a minimal agent harness\n"));
 
-    let (code, _, said) = home.said(&["attach"]).await;
+    let (code, _, said) = home.said(&["extend"]).await;
 
     assert_eq!(code, Some(1));
-    assert!(said.contains("rumbo attach is not there yet"), "{said}");
+    assert!(said.contains("rumbo extend is not there yet"), "{said}");
 }
 
 /// rumbo starts a front end it is given the protocol on file descriptors,

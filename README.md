@@ -46,10 +46,14 @@ rumbo skills                # the skills the model is told of here
 rumbo help                  # the flags
 ```
 
-It comes with one front end, `plain`, which a start uses when no other is
-chosen. It writes the model's answer to stdout and what happens meanwhile
-to stderr, so it fits a pipe or a script; at a terminal, with no objective,
-it asks for one after another:
+At a terminal that front end is `tui`. It shows the conversation as it
+happens, with a composer under it: write what you want, or `/` for the
+commands, which are what rumbo, the provider, and the extensions offer, such
+as `/use` to change the model. Write while it works to tell it something
+more, and press Esc to stop it. `/help` says the rest.
+
+Without a terminal it is `plain`, which writes the model's answer to stdout
+and what happens meanwhile to stderr, so it fits a pipe or a script:
 
 ```sh
 rumbo "why does the build fail?"
@@ -115,9 +119,9 @@ you, without asking and without a sandbox.
 
 ## What is not there yet
 
-- A provider of rumbo's own, and its terminal UI: a provider has to be
-  registered, or brought by a plugin, and the front end it comes with is
-  `plain`.
+- A provider of rumbo's own: one has to be registered, or brought by a
+  plugin.
+- In its terminal UI, more than one session at a time.
 - The `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:

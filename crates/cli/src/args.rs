@@ -36,7 +36,8 @@ Flags:
   -o <n>=<v>     a provider option of the session, such as -o effort=high; may be
                  repeated, and an empty value gives one back to the provider's
   -f <name>      front end for this start (default: the frontend setting, else
-                 plain, which writes the answer to stdout)
+                 tui at a terminal, and plain, which writes the answer to
+                 stdout, without one)
 
 A session keeps what -p, -m, and -o choose, also one that is continued.
 
@@ -47,7 +48,7 @@ RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 /// The commands the rumbo written in Go has that this one does not yet.
 /// They are refused by name, so that one of them is not taken for a task
 /// and given to the model.
-const LATER: [&str; 3] = ["provide", "attach", "extend"];
+const LATER: [&str; 2] = ["provide", "extend"];
 
 /// What rumbo is asked to do.
 #[derive(Debug, PartialEq)]
@@ -280,9 +281,9 @@ mod tests {
 
         // A command of the rumbo written in Go is not a task for the model.
         assert_eq!(
-            parsed(&["attach", "tui"]).unwrap_err(),
-            "rumbo attach is not there yet in this version; to give \"attach\" to the model as a \
-             task, run: rumbo -- attach tui"
+            parsed(&["extend", "mcp"]).unwrap_err(),
+            "rumbo extend is not there yet in this version; to give \"extend\" to the model as a \
+             task, run: rumbo -- extend mcp"
         );
     }
 
