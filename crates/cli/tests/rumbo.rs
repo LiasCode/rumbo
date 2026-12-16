@@ -2,6 +2,10 @@
 //! directory of its own to keep its files in, so none reads what the user
 //! chose.
 
+#[path = "../../providers/tests/support/server.rs"]
+#[allow(dead_code)]
+mod server;
+
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -10,6 +14,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+use server::{Server, answer, events};
 
 /// The directory rumbo keeps its files in, and one to work in.
 struct Home {
@@ -58,6 +64,10 @@ impl Home {
             .env_remove("RUMBO_CONFIG")
             .env_remove("RUMBO_DATA")
             .env_remove("RUMBO_AMBIENT_DIR")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .env_remove("ANTHROPIC_BASE_URL")
+            .env_remove("OPENAI_API_KEY")
             .stdin(Stdio::null());
 
         command
@@ -512,12 +522,14 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
     assert_eq!(
         listed["result"]["values"],
         json!([
+            {"value": "anthropic", "description": "built in"},
             {"value": "broken", "description": format!(
                 "the provider \"broken\" has no command in {}",
                 home.path().join("config.yaml").display()
             )},
             {"value": "canned", "description": command.join(" ")},
             {"value": "local", "description": "/bin/local --fast"},
+            {"value": "openai", "description": "built in"},
         ])
     );
 
@@ -754,10 +766,12 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
     // program lists those there are.
     let values = front.call("system-values", json!({})).await.unwrap();
 
-    assert_eq!(
-        values["values"][1],
-        json!({"value": "default_provider=brought", "description":
-               "provider a new session starts with, with the provider's model"})
+    let offered = json!({"value": "default_provider=brought", "description":
+        "provider a new session starts with, with the provider's model"});
+
+    assert!(
+        values["values"].as_array().unwrap().contains(&offered),
+        "{values}"
     );
 
     for (name, params) in [
@@ -827,7 +841,7 @@ async fn providers_are_added_set_and_removed_from_the_command_line() {
 
     assert_eq!(
         done(&home, &["provider", "list"]).await,
-        "there are no providers yet; add registers one"
+        "anthropic  built in\nopenai     built in"
     );
 
     let command: Vec<String> =
@@ -897,10 +911,13 @@ async fn providers_are_added_set_and_removed_from_the_command_line() {
         "canned does not list its models; give the one you want as it names it"
     );
 
+    let listed = done(&home, &["provider", "list"]).await;
+
     assert!(
-        done(&home, &["provider", "list"])
-            .await
-            .ends_with("model small")
+        listed
+            .lines()
+            .any(|line| line.starts_with("canned ") && line.ends_with("model small")),
+        "{listed}"
     );
 
     // One that does not start is not kept.
@@ -1780,6 +1797,125 @@ async fn rumbo_comes_with_a_front_end_for_pipes_and_scripts() {
     );
 }
 
+/// What a run does with each of the providers rumbo comes with, which are
+/// started, set, and asked as any other: only the server is the test's.
+#[tokio::test]
+async fn rumbo_comes_with_providers() {
+    let server = Server::start(|sent| {
+        let is_first = !sent.written.contains("tool_result");
+
+        match sent.path.as_str() {
+            "/v1/messages" if is_first => events(&[
+                json!({"type": "message_start", "message": {"usage": {"input_tokens": 5}}}),
+                json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "thinking", "thinking": "", "signature": "sig"}}),
+                json!({"type": "content_block_start", "index": 1,
+                    "content_block": {"type": "tool_use", "id": "t1", "name": "read"}}),
+                json!({"type": "content_block_delta", "index": 1, "delta":
+                    {"type": "input_json_delta", "partial_json": "{\"path\": \"notes.txt\"}"}}),
+                json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                    "usage": {"output_tokens": 3}}),
+                json!({"type": "message_stop"}),
+            ]),
+
+            "/v1/messages" => events(&[
+                json!({"type": "message_start", "message": {"usage": {"input_tokens": 9}}}),
+                json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}}),
+                json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "It says hi."}}),
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 4}}),
+                json!({"type": "message_stop"}),
+            ]),
+
+            "/v1/models/claude" => answer(200, json!({"id": "claude", "max_input_tokens": 1000})),
+
+            "/responses" => events(&[json!({"type": "response.completed", "response": {
+                "output": [{"type": "message",
+                    "content": [{"type": "output_text", "text": "Hello."}]}],
+                "usage": {"input_tokens": 3, "output_tokens": 1}}})]),
+
+            _ => answer(404, json!({"error": {"message": "there is no such thing"}})),
+        }
+    })
+    .await;
+
+    let home = Home::new("# mine\n");
+    let address = format!("base_url={}", server.address);
+
+    std::fs::write(home.work().join("notes.txt"), "hi\n").unwrap();
+
+    done(
+        &home,
+        &["provider", "set", "anthropic", &address, "model=claude"],
+    )
+    .await;
+    done(&home, &["system", "set", "default_provider=anthropic"]).await;
+
+    let asked = home
+        .rumbo(&["what", "do", "the", "notes", "say?"])
+        .env("ANTHROPIC_API_KEY", "a-key")
+        .output();
+
+    let ended = soon(asked).await.unwrap();
+    let status = String::from_utf8(ended.stderr).unwrap();
+
+    assert_eq!(ended.status.code(), Some(0), "{status}");
+    assert_eq!(String::from_utf8(ended.stdout).unwrap(), "It says hi.\n");
+    assert!(status.ends_with("context 1% of 1k\n"), "{status}");
+
+    // The reasoning goes back as it came, with the result of the tool it
+    // led to.
+    let sent = server.last("/v1/messages");
+    let messages = sent.body["messages"].as_array().unwrap();
+
+    assert_eq!(sent.key(), Some("Bearer a-key"));
+    assert_eq!(
+        messages[1]["content"][0],
+        json!({"type": "thinking", "thinking": "", "signature": "sig"})
+    );
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "t1");
+
+    // What rumbo gives one is there until the person sets another.
+    let shown = done(&home, &["provider", "show", "openai"]).await;
+
+    assert!(shown.contains("built in"), "{shown}");
+    assert!(shown.contains("api = responses  (rumbo)"), "{shown}");
+
+    assert_eq!(
+        refused(&home, &["provider", "set", "openai", "api="]).await,
+        "rumbo: api is not set for openai in config.yaml, so there is nothing to give back; \
+         responses comes from rumbo, and setting it changes that"
+    );
+
+    done(&home, &["provider", "set", "openai", &address]).await;
+
+    let (code, out, status) = home.said(&["-p", "openai", "-m", "gpt", "hi"]).await;
+
+    assert_eq!((code, out.as_str()), (Some(0), "Hello.\n"), "{status}");
+
+    done(&home, &["provider", "set", "openai", "api=chat"]).await;
+
+    let (code, _, status) = home.said(&["-p", "openai", "-m", "gpt", "hi"]).await;
+
+    assert_eq!(code, Some(1));
+    assert!(
+        status.contains("404 Not Found: there is no such thing"),
+        "{status}"
+    );
+
+    assert_eq!(
+        done(&home, &["provider", "rm", "openai"]).await,
+        "removed what was yours of the provider openai, which is as rumbo brings it again"
+    );
+
+    assert_eq!(
+        refused(&home, &["provider", "rm", "openai"]).await,
+        "rumbo: the provider openai comes with rumbo, with nothing of yours to remove"
+    );
+}
+
 /// The manifest of a plugin called `team`, which brings an extension that
 /// declares a bash, and a provider kept beside it.
 fn guarding(replaces: &str) -> String {
@@ -1920,6 +2056,11 @@ async fn a_plugin_is_added_once_it_fits_and_starts_and_is_taken_out() {
         (
             "name: other\nfrontends:\n  plain:\n    command: [/bin/none]\n".to_string(),
             " is no plugin: plugin.yaml: rumbo comes with a front end called plain, so a plugin \
+             cannot bring one",
+        ),
+        (
+            provider("other", "openai"),
+            " is no plugin: plugin.yaml: rumbo comes with a provider called openai, so a plugin \
              cannot bring one",
         ),
         (

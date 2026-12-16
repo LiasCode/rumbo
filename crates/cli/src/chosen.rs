@@ -13,7 +13,7 @@ use crate::edit::{self, Edit};
 use crate::error::Error;
 use crate::home::Home;
 use crate::plugins::{self, Kind};
-use crate::programs::{self, Program};
+use crate::programs::{self, Bringer, Program};
 use crate::system;
 
 /// What the file holds of a program.
@@ -50,7 +50,7 @@ impl Configuration for Chosen {
             model: program.model,
             config: program.config,
             own: own.map(Value::Object),
-            origin: program.plugin.map(|plugin| from_plugin(&plugin)),
+            origin: program.bringer.map(|bringer| bringer.origin()),
         })
     }
 
@@ -120,7 +120,7 @@ impl Configuration for Chosen {
             started: started(&program),
             own: own.map(Value::Object),
             own_replaces: own_replaces.to_vec(),
-            origin: program.plugin.as_deref().map(from_plugin),
+            origin: program.bringer.as_ref().map(Bringer::origin),
             program: rumbo_agent::Program {
                 name: name.to_string(),
                 command: program.command,
@@ -252,6 +252,11 @@ impl Chosen {
         edit::change(&self.home.config, |config| {
             let bringer = programs::bringer(config, &self.home, kind, name)?;
 
+            let bringer = bringer.map(|bringer| match bringer {
+                Bringer::Rumbo => "rumbo".to_string(),
+                Bringer::Plugin(plugin) => format!("the plugin {plugin}"),
+            });
+
             if !programs::in_file(config, kind, name) {
                 return Err(Error::said(match bringer {
                     Some(bringer) => format!(
@@ -322,7 +327,7 @@ impl Chosen {
             }
 
             let own = programs::own(config, kind, &name);
-            let origin = program.plugin.as_deref().map(from_plugin);
+            let origin = program.bringer.as_ref().map(Bringer::origin);
 
             if !program.replaces.is_empty() {
                 let from = match &origin {
@@ -478,15 +483,11 @@ pub fn registrable(config: &Config, kind: Kind, name: &str) -> Result<(), Error>
 pub fn started(program: &Program) -> String {
     let command = program.command.join(" ");
 
-    match &program.plugin {
-        Some(plugin) => format!("{command}, from the {}", from_plugin(plugin)),
-        None if command.is_empty() => "built in".to_string(),
+    match &program.bringer {
+        Some(Bringer::Rumbo) => "built in".to_string(),
+        Some(Bringer::Plugin(plugin)) => format!("{command}, from the plugin {plugin}"),
         None => command,
     }
-}
-
-pub fn from_plugin(name: &str) -> String {
-    format!("plugin {name}")
 }
 
 fn words(error: Error) -> String {

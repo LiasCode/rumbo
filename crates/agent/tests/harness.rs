@@ -1698,7 +1698,7 @@ async fn what_is_set_for_a_provider_is_shown_tried_and_kept() {
         (
             "region=",
             "region is not set for canned in config.yaml, so there is nothing to give back; eu \
-             is how the plugin team brings it, and setting it changes that",
+             comes from plugin team, and setting it changes that",
         ),
     ] {
         id += 1;

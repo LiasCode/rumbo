@@ -195,7 +195,7 @@ pub fn nothing_to_give_back(
 
     if let (Some(value), Some(origin)) = (config.and_then(|config| config.get(name)), origin) {
         said.push_str(&format!(
-            "; {} is how the {origin} brings it, and setting it changes that",
+            "; {} comes from {origin}, and setting it changes that",
             shown(value)
         ));
     }

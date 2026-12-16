@@ -25,6 +25,13 @@ message. The host starts it as a process and speaks the Agent Provider
 Protocol with it. It is the only part that knows a model API, and the one
 that keeps the credentials for it.
 
+**anthropic, openai.** The providers rumbo comes with: the one of the
+Claude API, and the one of OpenAI's API and of the servers that speak it.
+
+**Credential.** What proves to a server who asks, such as a key. It belongs
+to the provider: it comes from the environment, or from what the person gave
+when they signed in, and no other part of rumbo sees it.
+
 **Function of a provider.** Something a provider can be asked besides a
 message, such as listing its models or signing in. It describes its
 functions, and the host passes a call and its answer on without reading
@@ -137,7 +144,7 @@ itself. It can still call the one it replaced.
 
 **Program.** A provider, a front end, or an extension, as something rumbo
 starts: a command, and the configuration it is started with. It is one the user
-registered, or one a plugin brings.
+registered, one a plugin brings, or one rumbo comes with.
 
 **Configuration.** The values chosen for a program, which it is given when
 it starts. Their meaning is the program's own. For a provider, those it

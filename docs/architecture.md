@@ -12,7 +12,8 @@ sessions, which are how a conversation is kept, and the extensions, which
 are how the loop is given more tools; on all of them the agent,
 which puts them together and is the harness; and on the agent the program
 a person starts, which gives the harness what they chose for it. Beside
-them are the front ends rumbo comes with, which know none of them.
+them are the providers and the front ends rumbo comes with, which know none
+of them.
 
 ## The core
 
@@ -63,7 +64,7 @@ provider is a program that turns a conversation into the model's next
 message; the host starts it as a process of its own and speaks the Agent
 Provider Protocol with it, which [protocol.md](protocol.md) specifies. That
 boundary is what lets users bring their own: a provider can be written in
-any language, and the ones that will come with rumbo cross the same
+any language, and the ones that come with rumbo cross the same
 protocol and get no shortcut. Credentials belong to the provider, which
 keeps them where it chooses; the host keeps none.
 
@@ -270,7 +271,8 @@ under it is given what it needs, and reads nothing by itself.
 
 **Command line** (`args.rs`). What rumbo is asked to do: start a front end
 and be its host, or be the host of the front end that started it, in a new
-session or one that is continued; or one of the commands below.
+session or one that is continued; be one of the providers it comes with; or
+one of the commands below.
 
 **Sessions** (`sessions.rs`). The stored sessions, listed for a person or
 for a front end, renamed, and deleted; and what one holds, its entries and
@@ -297,8 +299,8 @@ is told.
 
 **Programs and plugins** (`programs.rs`, `plugins.rs`). A provider, a front
 end, and an extension are programs rumbo starts, found by name: the one the
-user registered with its command, or the one a plugin brings, with what the
-user chose for it over what it comes with. A plugin is a directory whose manifest
+user registered with its command, or the one that rumbo or a plugin brings,
+with what the user chose for it over what it comes with. A plugin is a directory whose manifest
 says the programs it brings; it can bring skills, too.
 
 **Adding a plugin** (`installer.rs`). A plugin is added, or brought up to
@@ -319,6 +321,30 @@ and its provider; and ends as the front end does. The terminal's interrupt
 does not end it, since the front end decides what that key means; when the
 system asks it to end, the run in progress is cancelled and recorded as
 such.
+
+## The providers rumbo comes with
+
+There are two (`crates/providers`): anthropic, for the Claude API, and
+openai, for OpenAI's API and for the many servers, local and hosted, that
+speak it. The second speaks either of the two APIs OpenAI has, since most
+servers have only the older one, and OpenAI's reasoning models need the newer
+one to use tools. What both do the same way, reaching a server, telling a
+failure that may pass from one that will not, and the key of a server, is
+written once.
+
+They are providers like one anybody writes. The host starts each as a
+process of its own, which is the `rumbo` program asked to be that provider,
+so there is nothing else to install. They depend on no layer: what they share
+of the protocol, the provider's end of the connection and what travels over
+it, is a crate of its own (`crates/serve`), as the front end's end is.
+
+**Credentials** (`crates/credentials`). A key is in the environment, or is
+given once by the person, through the provider's function to sign in, and kept
+in a file of rumbo's directory that only the user can read. It is kept by the
+address of its server, so a key never goes to another server than the one it
+was given for. It is the file the rumbo written in Go keeps, and what else
+that one keeps there is left as it is. Only the providers use this crate: the
+host neither reads nor sees a credential.
 
 ## The front ends rumbo comes with
 
@@ -358,8 +384,8 @@ messages say is each protocol's own.
 
 ## The files rumbo keeps
 
-A file that is read to be written back, as what a session is and what the
-user chose are, is changed while its directory is held, and replaced in one
+A file that is read to be written back, as what a session is, what the
+user chose, and the credentials are, is changed while its directory is held, and replaced in one
 step. That is a crate of its own (`crates/files`), which knows no layer, so
 every file is changed by the same rule: two processes do not lose each
 other's change, and nobody reads half of one. The rumbo written in Go holds
@@ -386,6 +412,11 @@ and how the system asks the program to end (`crates/cli/src/signals.rs`).
 What the processes of the harness use is asked of `ps`, which Windows does
 not have, so there the harness says that it cannot tell
 (`crates/agent/src/processes.rs`).
+
+The connections of the providers are encrypted by the system's own library
+on macOS and Windows. Linux has no such one, so there it is a library built
+with rumbo (`crates/providers/Cargo.toml`), part of which is in C: building or
+checking rumbo for Linux takes a C compiler for Linux, from any system.
 
 ## Rules the design depends on
 

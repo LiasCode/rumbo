@@ -62,15 +62,31 @@ git diff | rumbo -m <model> > review.txt
 rumbo -c "and fix it"       # in the session of before
 ```
 
-What it starts is what you chose:
+What it starts is what you chose. Two providers come with it: `anthropic`,
+for the Claude API, and `openai`, for OpenAI's and for the many servers that
+speak it:
 
 ```sh
-rumbo provider add local /path/to/provider
+export ANTHROPIC_API_KEY=...                    # or /login, at a terminal, once it is chosen
+rumbo provider models anthropic
+rumbo provider set anthropic model=<model>
+rumbo system set default_provider=anthropic
+```
+
+Any other is added with its command, and so is one more of rumbo's own, such
+as a server on your machine beside OpenAI's. `{self}` is rumbo itself:
+
+```sh
+rumbo provider add -config '{"base_url":"http://localhost:11434/v1"}' \
+  local '{self}' provide openai
 rumbo provider show local                       # what it can be set to
 rumbo provider set local model=qwen3-coder
-rumbo system set default_provider=local
 rumbo config                                    # all that is chosen
 ```
+
+A key comes from the environment, or else from what `/login` kept, which is
+in `credentials` in rumbo's directory, readable by you alone. It is never in
+what is chosen, nor in a session.
 
 `rumbo frontend` and `rumbo extension` do the same for those, and a front
 end can do it, too. What is chosen is kept in `config.yaml`, in rumbo's
@@ -84,7 +100,7 @@ system:
   default_provider: local
 providers:
   local:
-    command: [/path/to/provider]
+    command: ["{self}", provide, openai]
     model: qwen3-coder
     config:
       base_url: http://localhost:11434/v1
@@ -120,8 +136,8 @@ you, without asking and without a sandbox.
 
 ## What is not there yet
 
-- A provider of rumbo's own: one has to be registered, or brought by a
-  plugin.
+- The provider for the ChatGPT plans, and the extension for the MCP
+  servers.
 - In its terminal UI, more than one session at a time.
 - The `computer` tool.
 
@@ -136,6 +152,7 @@ serve`. Each says in its first lines what it takes.
 make check
 ```
 
-It formats, lints for Linux, macOS, and Windows, tests, and builds. Only
+It formats, lints for Linux, macOS, and Windows, tests, and builds. On
+Linux it needs a C compiler, for the cryptography of the connections. Only
 Linux is used and tried by hand; the tests run on macOS and Windows in
 continuous integration alone.

@@ -329,14 +329,15 @@ fn usage(kind: Kind) -> String {
 }
 
 const PROVIDER_USAGE: &str = "usage:
-  rumbo provider list                               the ones there are: yours, and the plugins'
+  rumbo provider list                               the ones there are: yours, the plugins', and rumbo's
   rumbo provider show <name>                        start it, and say each setting, where its value
                                                     comes from, and what it offers
   rumbo provider models <name>                      the models it offers, asking it
   rumbo provider set <name> <setting>=<value>...    its model, a field of its configuration, or one
                                                     of its options; an empty value gives one back
   rumbo provider add [-config <json>] <name> <command>...
-  rumbo provider rm <name>                          remove yours, or what you set for a plugin's
+  rumbo provider rm <name>                          remove yours, or what you set for one that is
+                                                    there anyway
 
 A provider is any program that speaks the Agent Provider Protocol on its stdin
 and stdout. {self} in the command is the rumbo executable. It is started before

@@ -9,7 +9,7 @@ use crate::chosen::{self, CONFIG, Chosen, registered, registrable};
 use crate::edit::{self, Edit};
 use crate::error::Error;
 use crate::plugins::Kind;
-use crate::programs;
+use crate::programs::{self, Bringer};
 
 const KIND: Kind = Kind::Frontend;
 
@@ -47,7 +47,7 @@ pub fn set(chosen: &Chosen, name: &str, written: &[String]) -> Result<String, Er
         for (field, written) in changes {
             let value = match written {
                 "" if own.is_none_or(|own| !own.contains_key(field)) => {
-                    let origin = program.plugin.as_deref().map(chosen::from_plugin);
+                    let origin = program.bringer.as_ref().map(Bringer::origin);
 
                     return Err(Error::Said(options::nothing_to_give_back(
                         name,

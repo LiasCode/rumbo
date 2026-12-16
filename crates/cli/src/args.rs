@@ -1,3 +1,5 @@
+use rumbo_providers::Which;
+
 use crate::commands::{self, Asked};
 use crate::error::Error;
 use crate::installer::{self, Plugins};
@@ -10,6 +12,7 @@ rumbo - a minimal agent harness
 Usage:
   rumbo [flags] [objective]   work in the current directory, in a front end
   rumbo serve [flags]         be the host for a front end on stdin/stdout
+  rumbo provide <name>        be a provider rumbo comes with, for a host on stdin/stdout
   rumbo sessions [-all]       list the sessions of this directory, or of every one; they
                               are renamed and deleted with rename, rm, and prune
   rumbo log <session>         print the entries of a session, one JSON object to a line
@@ -45,10 +48,10 @@ What is chosen is kept in config.yaml in rumbo's directory, which is
 RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 ";
 
-/// The commands the rumbo written in Go has that this one does not yet.
-/// They are refused by name, so that one of them is not taken for a task
-/// and given to the model.
-const LATER: [&str; 2] = ["provide", "extend"];
+/// The command the rumbo written in Go has that this one does not yet. It
+/// is refused by name, so that it is not taken for a task and given to the
+/// model.
+const LATER: &str = "extend";
 
 /// What rumbo is asked to do.
 #[derive(Debug, PartialEq)]
@@ -65,6 +68,8 @@ pub enum Command {
     Launch(Flags),
     /// Be the host of the front end that started rumbo.
     Serve(Flags),
+    /// Be a provider for the host that started rumbo.
+    Provide(Which),
 }
 
 /// What a start is given on the command line.
@@ -117,14 +122,34 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
             Ok(Command::Serve(flags))
         }
 
-        later if LATER.contains(&later) => Err(Error::said(format!(
-            "rumbo {later} is not there yet in this version; to give {later:?} to the model \
+        "provide" => provide(&args[1..]).map(Command::Provide),
+
+        LATER => Err(Error::said(format!(
+            "rumbo {LATER} is not there yet in this version; to give {LATER:?} to the model \
              as a task, run: rumbo -- {}",
             args.join(" ")
         ))),
 
         _ => Ok(Command::Launch(flags(args)?)),
     }
+}
+
+/// Reads what follows `provide` on the command line: the name of a provider
+/// rumbo comes with.
+fn provide(args: &[String]) -> Result<Which, Error> {
+    let names = Which::ALL.map(Which::name).join(", ");
+
+    let [name] = args else {
+        return Err(Error::said(format!(
+            "usage: rumbo provide <name>, where the name is one of: {names}"
+        )));
+    };
+
+    Which::named(name).ok_or_else(|| {
+        Error::said(format!(
+            "rumbo comes with no provider called {name:?}; it has: {names}"
+        ))
+    })
 }
 
 fn programs(kind: Kind, args: &[String]) -> Result<Command, Error> {
@@ -285,6 +310,22 @@ mod tests {
             "rumbo extend is not there yet in this version; to give \"extend\" to the model as a \
              task, run: rumbo -- extend mcp"
         );
+    }
+
+    #[test]
+    fn provide_is_given_one_that_rumbo_comes_with() {
+        assert_eq!(
+            parsed(&["provide", "openai"]),
+            Ok(Command::Provide(Which::OpenAi))
+        );
+
+        assert_eq!(
+            parsed(&["provide", "other"]).unwrap_err(),
+            "rumbo comes with no provider called \"other\"; it has: anthropic, openai"
+        );
+
+        assert!(parsed(&["provide"]).unwrap_err().starts_with("usage: "));
+        assert!(parsed(&["provide", "openai", "x"]).is_err());
     }
 
     #[test]

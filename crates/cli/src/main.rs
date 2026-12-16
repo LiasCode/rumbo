@@ -16,6 +16,7 @@ mod installer;
 mod output;
 mod plugins;
 mod programs;
+mod provide;
 mod sessions;
 mod signals;
 mod start;
@@ -64,19 +65,20 @@ fn run(args: &[String]) -> Result<i32, Error> {
         Command::Chosen(asked) => wait(commands::run(asked)),
         Command::Launch(flags) => wait(host::launch(flags)),
         Command::Serve(flags) => wait(host::serve(flags)),
+        Command::Provide(which) => wait(provide::run(which)),
     }
 }
 
-/// Runs a host to its end.
-fn wait(host: impl Future<Output = Result<i32, Error>>) -> Result<i32, Error> {
+/// Runs a host, or a provider, to its end.
+fn wait(running: impl Future<Output = Result<i32, Error>>) -> Result<i32, Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
 
-    let ended = runtime.block_on(host);
+    let ended = runtime.block_on(running);
 
     // What still waits to read the terminal is left behind: nothing more
-    // is read once the host ended.
+    // is read once it ended.
     runtime.shutdown_background();
 
     ended

@@ -2,15 +2,17 @@ use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, IsTerminal};
 
-use serde_json::{Map, Value};
+use rumbo_providers::Which;
+use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::error::Error;
 use crate::home::Home;
-use crate::plugins::{self, Kind};
+use crate::plugins::{self, Brought, Kind};
 
 /// In a command, the rumbo executable: for a program that starts rumbo, as
-/// a front end does for each other session it shows.
+/// a front end does for each other session it shows, or that is rumbo, as
+/// the providers it comes with are.
 const SELF: &str = "{self}";
 
 /// A program rumbo starts, as it is started: the one the user registered,
@@ -26,26 +28,52 @@ pub struct Program {
     pub config: Option<Value>,
     /// For an extension, the tools of rumbo's it takes the place of.
     pub replaces: Vec<String>,
-    /// The plugin that brings it, unless the user registered it.
-    pub plugin: Option<String>,
+    /// Who brings it, unless the user registered it.
+    pub bringer: Option<Bringer>,
+}
+
+/// Who brings a program the user did not register.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bringer {
+    /// rumbo comes with it.
+    Rumbo,
+    /// The plugin of this name.
+    Plugin(String),
+}
+
+impl Bringer {
+    /// What a person is told that a value it gives comes from.
+    pub fn origin(&self) -> String {
+        match self {
+            Self::Rumbo => "rumbo".to_string(),
+            Self::Plugin(name) => format!("plugin {name}"),
+        }
+    }
 }
 
 /// The names of the programs of a kind there are: those the plugins bring,
-/// those the file names, and the front ends rumbo comes with.
+/// those the file names, and those rumbo comes with.
 pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String>, Error> {
     let mut names = plugins::names(config, home, kind)?;
 
     match kind {
         Kind::Provider => names.extend(config.providers.keys().cloned()),
+        Kind::Frontend => names.extend(config.frontends.keys().cloned()),
         Kind::Extension => names.extend(config.extensions.keys().cloned()),
-
-        Kind::Frontend => {
-            names.extend(config.frontends.keys().cloned());
-            names.extend(BuiltIn::ALL.map(|built_in| built_in.name().to_string()));
-        }
     }
 
+    names.extend(built_in(kind).into_iter().map(String::from));
+
     Ok(names)
+}
+
+/// The names of the programs of a kind rumbo comes with.
+pub fn built_in(kind: Kind) -> Vec<&'static str> {
+    match kind {
+        Kind::Provider => Which::ALL.map(Which::name).to_vec(),
+        Kind::Frontend => BuiltIn::ALL.map(BuiltIn::name).to_vec(),
+        Kind::Extension => Vec::new(),
+    }
 }
 
 /// The program of a kind called `name`, of which a front end rumbo comes
@@ -59,6 +87,7 @@ pub fn program(config: &Config, home: &Home, kind: Kind, name: &str) -> Result<P
             Frontend::Program(program) => program,
             Frontend::BuiltIn { config, .. } => Program {
                 config,
+                bringer: Some(Bringer::Rumbo),
                 ..Program::default()
             },
         }),
@@ -105,21 +134,21 @@ pub fn in_file(config: &Config, kind: Kind, name: &str) -> bool {
     }
 }
 
-/// What brings the program of a kind called `name`, in words, also when the
-/// user registered one in its place: a plugin, or rumbo itself.
+/// Who brings the program of a kind called `name`, also when the user
+/// registered one in its place.
 pub fn bringer(
     config: &Config,
     home: &Home,
     kind: Kind,
     name: &str,
-) -> Result<Option<String>, Error> {
-    if kind == Kind::Frontend && BuiltIn::named(name).is_some() {
-        return Ok(Some("rumbo".to_string()));
+) -> Result<Option<Bringer>, Error> {
+    if built_in(kind).contains(&name) {
+        return Ok(Some(Bringer::Rumbo));
     }
 
     let brought = plugins::brought(config, home, kind, name)?;
 
-    Ok(brought.map(|(plugin, _)| format!("the plugin {plugin}")))
+    Ok(brought.map(|(plugin, _)| Bringer::Plugin(plugin)))
 }
 
 pub fn provider(config: &Config, home: &Home, name: &str) -> Result<Program, Error> {
@@ -249,7 +278,7 @@ fn started(
     let registered = chosen.is_some();
     let (command, set) = chosen.unwrap_or_default();
 
-    // One registered under the name of one a plugin brings takes its place.
+    // One registered under the name of one that is brought takes its place.
     if let Some(command) = command.filter(|command| !command.is_empty()) {
         return Ok(Program {
             command: resolved(command)?,
@@ -258,7 +287,13 @@ fn started(
         });
     }
 
-    let Some((plugin, brought)) = plugins::brought(config, home, kind, name)? else {
+    let brought = match Which::named(name).filter(|_| kind == Kind::Provider) {
+        Some(which) => Some((Bringer::Rumbo, provided(which))),
+        None => plugins::brought(config, home, kind, name)?
+            .map(|(plugin, brought)| (Bringer::Plugin(plugin), brought)),
+    };
+
+    let Some((bringer, brought)) = brought else {
         let file = home.config.display();
 
         return Err(Error::said(if registered {
@@ -271,7 +306,7 @@ fn started(
         }));
     };
 
-    // What the user chose goes over what the plugin gives, field by field.
+    // What the user chose goes over what it comes with, field by field.
     let mut fields = brought.config.unwrap_or_default();
 
     fields.extend(set.unwrap_or_default());
@@ -280,9 +315,26 @@ fn started(
         command: resolved(brought.command)?,
         config: Some(Value::Object(fields)).filter(|fields| fields != &Value::Object(Map::new())),
         replaces: brought.replaces.unwrap_or_default(),
-        plugin: Some(plugin),
+        bringer: Some(bringer),
         ..Program::default()
     })
+}
+
+/// A provider rumbo comes with, as a plugin would bring it: it is this
+/// program, started to be the provider.
+fn provided(which: Which) -> Brought {
+    let config = match which {
+        // OpenAI's own reasoning models use tools with an effort only
+        // there, and it is OpenAI's own API unless another is chosen.
+        Which::OpenAi => json!({"api": "responses"}).as_object().cloned(),
+        Which::Anthropic => None,
+    };
+
+    Brought {
+        command: [SELF, "provide", which.name()].map(String::from).to_vec(),
+        config,
+        ..Brought::default()
+    }
 }
 
 /// A command with the rumbo executable where it names it.
