@@ -105,11 +105,7 @@ where
 {
     let caller = server.caller(request.id);
 
-    let provider = || {
-        started
-            .cloned()
-            .ok_or_else(|| Failure::new(format!("{} came before initialize", request.method)))
-    };
+    let provider = || started.cloned().ok_or_else(|| request.early());
 
     match request.method.as_str() {
         wire::COMPLETE => {

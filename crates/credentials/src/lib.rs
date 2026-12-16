@@ -69,7 +69,13 @@ pub struct Grant {
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: String,
-    pub expires_at: DateTime<Utc>,
+    /// When the access token expires, when the server says.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_unknown"
+    )]
+    pub expires_at: Option<DateTime<Utc>>,
     /// The earliest the server takes a renewal, when it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_after: Option<DateTime<Utc>>,
@@ -83,6 +89,14 @@ pub struct Grant {
 
 fn or_none<'de, D: Deserializer<'de>>(given: D) -> Result<Vec<String>, D::Error> {
     Ok(Option::deserialize(given)?.unwrap_or_default())
+}
+
+/// The rumbo written in Go writes a time that is not known as the first of
+/// the year 1.
+fn or_unknown<'de, D: Deserializer<'de>>(given: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let given: Option<DateTime<Utc>> = Option::deserialize(given)?;
+
+    Ok(given.filter(|at| at.timestamp() > 0))
 }
 
 impl Store {

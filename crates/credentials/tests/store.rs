@@ -103,6 +103,9 @@ fn what_signing_in_gave_goes_and_the_registration_stays() {
         "expires_at": "0001-01-01T00:00:00Z", "scopes": null}"#;
 
     let grant: Grant = serde_json::from_str(grant).unwrap();
+
+    assert!(grant.expires_at.is_none() && grant.scopes.is_empty());
+
     let held = store.hold().unwrap();
 
     held.set_registration(OPENAI, &known).unwrap();

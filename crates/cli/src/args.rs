@@ -13,6 +13,8 @@ Usage:
   rumbo [flags] [objective]   work in the current directory, in a front end
   rumbo serve [flags]         be the host for a front end on stdin/stdout
   rumbo provide <name>        be a provider rumbo comes with, for a host on stdin/stdout
+  rumbo extend mcp [command...]
+                              adapt an MCP server for a host on stdin/stdout
   rumbo sessions [-all]       list the sessions of this directory, or of every one; they
                               are renamed and deleted with rename, rm, and prune
   rumbo log <session>         print the entries of a session, one JSON object to a line
@@ -48,11 +50,6 @@ What is chosen is kept in config.yaml in rumbo's directory, which is
 RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 ";
 
-/// The command the rumbo written in Go has that this one does not yet. It
-/// is refused by name, so that it is not taken for a task and given to the
-/// model.
-const LATER: &str = "extend";
-
 /// What rumbo is asked to do.
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -70,6 +67,8 @@ pub enum Command {
     Serve(Flags),
     /// Be a provider for the host that started rumbo.
     Provide(Which),
+    /// Adapt an MCP server for the host that started rumbo.
+    Extend(Vec<String>),
 }
 
 /// What a start is given on the command line.
@@ -124,11 +123,10 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
 
         "provide" => provide(&args[1..]).map(Command::Provide),
 
-        LATER => Err(Error::said(format!(
-            "rumbo {LATER} is not there yet in this version; to give {LATER:?} to the model \
-             as a task, run: rumbo -- {}",
-            args.join(" ")
-        ))),
+        "extend" => match args.get(1).map(String::as_str) {
+            Some("mcp") => Ok(Command::Extend(args[2..].to_vec())),
+            _ => Err(Error::said("usage: rumbo extend mcp [command...]")),
+        },
 
         _ => Ok(Command::Launch(flags(args)?)),
     }
@@ -303,13 +301,16 @@ mod tests {
         assert_eq!(parsed(&["-c=yes"]).unwrap_err(), "-c takes no value");
         assert!(parsed(&["-o", "effort"]).is_err());
         assert!(parsed(&["-o", "=high"]).is_err());
+    }
 
-        // A command of the rumbo written in Go is not a task for the model.
+    #[test]
+    fn extend_takes_the_whole_server_command() {
+        assert_eq!(parsed(&["extend", "mcp"]), Ok(Command::Extend(vec![])));
         assert_eq!(
-            parsed(&["extend", "mcp"]).unwrap_err(),
-            "rumbo extend is not there yet in this version; to give \"extend\" to the model as a \
-             task, run: rumbo -- extend mcp"
+            parsed(&["extend", "mcp", "server", "-x"]),
+            Ok(Command::Extend(vec!["server".into(), "-x".into()]))
         );
+        assert!(parsed(&["extend", "other"]).is_err());
     }
 
     #[test]

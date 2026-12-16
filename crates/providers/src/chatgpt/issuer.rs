@@ -1,16 +1,16 @@
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::{Client, StatusCode};
+use reqwest::Client;
 use rumbo_credentials::{Grant, Registration};
+use rumbo_http as http;
 use rumbo_serve::Failure;
-use rumbo_signin::{Answer, Visit};
+use rumbo_signin::{Answer, Denied, Visit, exchange};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::OnceCell;
-use url::{Url, form_urlencoded};
+use url::Url;
 
 use super::RESOURCE;
 use super::identity::{self, Identity, Keys, Unproven};
-use crate::http::{self, Refused};
 
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -103,24 +103,13 @@ enum Moment {
     Other(serde::de::IgnoredAny),
 }
 
-/// Why a request for tokens gave none.
-enum Denied {
-    /// The issuer refused, with the code of OAuth that says why.
-    Refused {
-        code: String,
-        why: String,
-    },
-    Failed(String),
-}
-
-impl Denied {
-    fn words(self) -> String {
-        match self {
-            Self::Refused { code, why } => format!("ChatGPT refused the sign-in: {code} {why}")
-                .trim_end()
-                .to_string(),
-            Self::Failed(why) => why,
-        }
+/// Why a request for tokens gave none, in words.
+fn words(denied: Denied) -> String {
+    match denied {
+        Denied::Refused { code, why } => format!("ChatGPT refused the sign-in: {code} {why}")
+            .trim_end()
+            .to_string(),
+        Denied::Failed(why) => why,
     }
 }
 
@@ -193,7 +182,7 @@ impl Issuer {
                 ("redirect_uri", visit.redirect()),
             ])
             .await
-            .map_err(|denied| Failure::new(denied.words()))?;
+            .map_err(|denied| Failure::new(words(denied)))?;
 
         if tokens.id_token.is_empty() {
             return Err(Failure::new(
@@ -231,7 +220,7 @@ impl Issuer {
             .await
             .map_err(|denied| match denied {
                 Denied::Refused { code, .. } if OVER.contains(&code.as_str()) => Unrenewed::Over,
-                denied => Unrenewed::Failed(denied.words()),
+                denied => Unrenewed::Failed(words(denied)),
             })?;
 
         // When it comes with a proof of who it is, it is the same account's.
@@ -275,45 +264,25 @@ impl Issuer {
             ("client_id", client_id),
         ];
 
-        self.post(address, &form).await.is_ok()
+        http::send(http::form(&self.client, address.clone(), &form))
+            .await
+            .is_ok()
     }
 
     async fn tokens(&self, form: &[(&str, &str)]) -> Result<Tokens, Denied> {
-        #[derive(Deserialize)]
-        struct Said {
-            error: Option<String>,
-            error_description: Option<String>,
-        }
-
         let endpoints = self.endpoints().await.map_err(Denied::Failed)?;
         let form = [form, &[("resource", RESOURCE)]].concat();
 
-        let said = match self.post(&endpoints.token_endpoint, &form).await {
-            Ok(said) => said,
-            Err(Refused::Lost(failure)) => return Err(Denied::Failed(failure.to_string())),
+        let tokens: Tokens =
+            exchange(&self.client, endpoints.token_endpoint.clone(), &form).await?;
 
-            Err(Refused::Said(status, said)) => {
-                let said = serde_json::from_str(&said).unwrap_or(Said {
-                    error: None,
-                    error_description: None,
-                });
+        if !tokens.are_whole() {
+            return Err(Denied::Failed(
+                "ChatGPT answered the sign-in without the tokens it should".to_string(),
+            ));
+        }
 
-                return Err(Denied::Refused {
-                    code: said.error.unwrap_or_else(|| status.to_string()),
-                    why: said.error_description.unwrap_or_default(),
-                });
-            }
-        };
-
-        // What is wrong with them is not said, since that could quote them.
-        serde_json::from_str(&said)
-            .ok()
-            .filter(Tokens::are_whole)
-            .ok_or_else(|| {
-                Denied::Failed(
-                    "ChatGPT answered the sign-in without the tokens it should".to_string(),
-                )
-            })
+        Ok(tokens)
     }
 
     /// Who a proof of identity says the account is, checked with the
@@ -372,29 +341,6 @@ impl Issuer {
             .await
             .map_err(|failure| failure.to_string())
     }
-
-    /// Posts a form, and returns all that is answered to it.
-    async fn post(&self, address: &Url, form: &[(&str, &str)]) -> Result<String, Refused> {
-        let body = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-
-        let request = self
-            .client
-            .post(address.clone())
-            .header("accept", "application/json")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(body);
-
-        let response = http::send(request).await?;
-        let status = response.status();
-
-        match response.text().await {
-            Ok(said) if status == StatusCode::OK => Ok(said),
-            Ok(said) => Err(Refused::Said(status, said)),
-            Err(error) => Err(Refused::Lost(Failure::transient(error.to_string()))),
-        }
-    }
 }
 
 impl Endpoints {
@@ -446,8 +392,7 @@ impl Tokens {
             email: who.email,
             access_token: self.access_token,
             refresh_token: self.refresh_token,
-            expires_at: Utc::now()
-                + TimeDelta::try_seconds(self.expires_in).unwrap_or(TimeDelta::zero()),
+            expires_at: TimeDelta::try_seconds(self.expires_in).map(|lasts| Utc::now() + lasts),
             refresh_after,
             scopes,
             id_token: self.id_token,

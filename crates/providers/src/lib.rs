@@ -6,19 +6,18 @@
 mod anthropic;
 mod chatgpt;
 mod config;
-mod http;
 mod openai;
 mod server;
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use anthropic::Anthropic;
 use chatgpt::ChatGpt;
 use openai::OpenAi;
+use rumbo_serve::Environment;
 use rumbo_signin::Browser;
 
 pub use chatgpt::Addresses;
@@ -49,9 +48,6 @@ impl Which {
         Self::ALL.into_iter().find(|each| each.name() == name)
     }
 }
-
-/// The value of a variable of the environment, by its name.
-pub type Environment = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// What a provider finds where it runs.
 #[derive(Clone)]

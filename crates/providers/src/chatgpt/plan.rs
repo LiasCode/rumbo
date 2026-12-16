@@ -1,26 +1,22 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{TimeDelta, Utc};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response, StatusCode};
-use rumbo_credentials::{Grant, Held, Store};
+use rumbo_credentials::{Grant, Store};
+use rumbo_http::{self as http, Refused};
 use rumbo_serve::Failure;
+use rumbo_signin::{hold, renewal};
 use serde::Deserialize;
 
 use super::issuer::{Issuer, Unrenewed};
 use super::{Addresses, RESOURCE, USAGE, words};
-use crate::http::{self, Refused};
 use crate::openai::{self, responses};
 
 /// How long before it expires a token is renewed, so that it does not while
 /// a request is on its way.
 const MARGIN: TimeDelta = TimeDelta::seconds(60);
-
-/// How often it is looked whether another process is done with the file of
-/// the sign-in.
-const LOOK: Duration = Duration::from_millis(50);
 
 /// The header the plan's server takes the name of a conversation from. It
 /// ignores the one in the body and makes one up for each request, so without
@@ -104,21 +100,15 @@ impl Plan {
             return Ok(grant.access_token);
         }
 
-        // It goes on when who waits for it is cancelled: a sign-in is
-        // renewed with a token that works once, so leaving in the middle
-        // would lose it.
         let plan = self.clone();
-        let renewing = tokio::spawn(async move { plan.renewed(refused.as_deref()).await });
 
-        renewing
-            .await
-            .map_err(|error| Failure::new(format!("the sign-in could not be renewed: {error}")))?
+        renewal(async move { plan.renewed(refused.as_deref()).await }).await
     }
 
     /// Renews the sign-in. Only one process does at a time, and one that
     /// finds it renewed by another takes that.
     async fn renewed(&self, refused: Option<&str>) -> Result<String, Failure> {
-        let held = self.hold().await?;
+        let held = hold(&self.store).await?;
         let grant = self.grant()?;
 
         if is_fresh(&grant, refused) {
@@ -129,7 +119,9 @@ impl Plan {
 
         // One the server does not renew yet is used while it lasts.
         if grant.refresh_after.is_some_and(|after| now < after) {
-            if now < grant.expires_at && refused != Some(grant.access_token.as_str()) {
+            if grant.expires_at.is_some_and(|at| now < at)
+                && refused != Some(grant.access_token.as_str())
+            {
                 return Ok(grant.access_token);
             }
 
@@ -172,22 +164,11 @@ impl Plan {
             )
         })
     }
-
-    /// Waits until the file of the sign-in is this one's to change. What
-    /// has it may be in this process, so the wait lets the rest go on.
-    pub async fn hold(&self) -> Result<Held<'_>, Failure> {
-        loop {
-            if let Some(held) = self.store.try_hold().map_err(words)? {
-                return Ok(held);
-            }
-
-            tokio::time::sleep(LOOK).await;
-        }
-    }
 }
 
 fn is_fresh(grant: &Grant, refused: Option<&str>) -> bool {
-    refused != Some(grant.access_token.as_str()) && Utc::now() + MARGIN < grant.expires_at
+    refused != Some(grant.access_token.as_str())
+        && grant.expires_at.is_some_and(|at| Utc::now() + MARGIN < at)
 }
 
 #[async_trait]

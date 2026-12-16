@@ -10,6 +10,7 @@ mod commands;
 mod config;
 mod edit;
 mod error;
+mod extend;
 mod frontends;
 mod home;
 mod host;
@@ -67,6 +68,7 @@ fn run(args: &[String]) -> Result<i32, Error> {
         Command::Launch(flags) => wait(host::launch(flags)),
         Command::Serve(flags) => wait(host::serve(flags)),
         Command::Provide(which) => wait(provide::run(which)),
+        Command::Extend(command) => wait(extend::run(command)),
     }
 }
 

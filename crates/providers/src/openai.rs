@@ -8,6 +8,7 @@ pub mod responses;
 
 use async_trait::async_trait;
 use reqwest::{Response, StatusCode};
+use rumbo_http as http;
 use rumbo_serve::wire::{
     Choice, Complete, Completed, Description, Function, Kind as Type, Listed, Listing,
 };
@@ -17,7 +18,6 @@ use serde_json::{Value, json};
 
 use crate::Place;
 use crate::config;
-use crate::http;
 use crate::server::{self, Kind, Server};
 use responses::{Responses, Speaker};
 
@@ -87,7 +87,7 @@ pub struct OpenAi {
 
 impl OpenAi {
     pub fn start(place: &Place, given: Option<Value>) -> Result<(Self, Hello), Failure> {
-        let config: Config = config::configuration(given)?;
+        let config: Config = rumbo_serve::configuration(given)?;
 
         let kind = Kind {
             variables: vec![config.api_key_env.clone()],
@@ -208,7 +208,7 @@ pub fn failure(code: &str, message: &str) -> Failure {
 fn description() -> Description {
     let models = Function {
         name: "models",
-        description: "List the models the server offers",
+        description: "List the models the server offers".into(),
         ..Function::default()
     };
 

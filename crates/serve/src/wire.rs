@@ -1,5 +1,8 @@
-//! What travels between a provider and its host, as `docs/protocol.md`
-//! specifies it, from the provider's end.
+//! What travels between a program and its host, as `docs/protocol.md`
+//! specifies it for a provider and `docs/extension-protocol.md` for an
+//! extension, from the program's end.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -7,7 +10,7 @@ use serde_json::value::RawValue;
 
 use crate::provider::Hello;
 
-/// The version of the protocol a provider served by this crate speaks.
+/// The version of either protocol a program served by this crate speaks.
 pub const VERSION: u32 = 1;
 
 pub(crate) const INITIALIZE: &str = "initialize";
@@ -17,9 +20,14 @@ pub(crate) const CANCEL: &str = "cancel";
 pub(crate) const DELTA: &str = "delta";
 pub(crate) const SHUTDOWN: &str = "shutdown";
 pub(crate) const ASK: &str = "ask";
+pub(crate) const CALL: &str = "call";
+pub(crate) const CHANGED: &str = "changed";
 
 #[derive(Deserialize)]
 pub(crate) struct Initialize {
+    /// What the user registered an extension as. A provider is not told.
+    #[serde(default)]
+    pub name: String,
     pub config: Option<Value>,
 }
 
@@ -41,6 +49,51 @@ impl From<Hello> for Initialized {
             description: hello.description,
         }
     }
+}
+
+/// What an extension has for the model and for the person.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Declared {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<Function>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Extended {
+    protocol: u32,
+    #[serde(flatten)]
+    declared: Declared,
+}
+
+impl From<Declared> for Extended {
+    fn from(declared: Declared) -> Self {
+        Self {
+            protocol: VERSION,
+            declared,
+        }
+    }
+}
+
+/// A call of a tool an extension declares.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Call {
+    pub name: String,
+    /// The arguments, as the model wrote them.
+    pub args: Option<Box<RawValue>>,
+}
+
+/// What a tool gives the model.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Called {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+    /// Whether it failed, and the text says how to recover.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
 }
 
 /// What a provider says can be chosen and asked of it, for a front end to
@@ -88,14 +141,17 @@ pub enum Kind {
     Number,
 }
 
-/// One thing a provider can be asked to do.
+/// One thing a program can be asked to do for the person.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Function {
     pub name: &'static str,
-    pub description: &'static str,
+    pub description: Cow<'static, str>,
     /// What it does, when it cannot be undone, for the person to agree to.
     #[serde(skip_serializing_if = "str::is_empty")]
     pub confirm: &'static str,
+    /// Whether it is there to list the values something takes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lists: bool,
 }
 
 /// What a function that lists the values of something answers.
@@ -109,6 +165,8 @@ pub struct Listing {
     pub value: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Deserialize)]

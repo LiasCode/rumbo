@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use reqwest::StatusCode;
+use rumbo_http::{self as http, Events};
 use rumbo_serve::wire::{
     Choice, Complete, Completed, Description, Function, Kind as Type, Listed, Listing,
 };
@@ -17,7 +18,6 @@ use serde_json::{Value, json};
 
 use crate::Place;
 use crate::config;
-use crate::http::{self, Events};
 use crate::server::{self, Kind, Server};
 use answer::Answer;
 
@@ -52,7 +52,7 @@ pub struct Anthropic {
 
 impl Anthropic {
     pub fn start(place: &Place, given: Option<Value>) -> Result<(Self, Hello), Failure> {
-        let config: Config = config::configuration(given)?;
+        let config: Config = rumbo_serve::configuration(given)?;
 
         let address = Some(config.base_url.clone())
             .filter(|address| !address.is_empty())
@@ -104,6 +104,7 @@ impl Anthropic {
                 .extend(page.data.into_iter().map(|model| Listing {
                     value: model.id,
                     label: model.display_name,
+                    ..Listing::default()
                 }));
 
             match page.last_id {
@@ -200,7 +201,7 @@ fn overflows(status: StatusCode, said: &str) -> bool {
 fn description() -> Description {
     let models = Function {
         name: "models",
-        description: "List the models this account can use",
+        description: "List the models this account can use".into(),
         ..Function::default()
     };
 

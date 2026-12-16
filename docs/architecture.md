@@ -12,8 +12,8 @@ sessions, which are how a conversation is kept, and the extensions, which
 are how the loop is given more tools; on all of them the agent,
 which puts them together and is the harness; and on the agent the program
 a person starts, which gives the harness what they chose for it. Beside
-them are the providers and the front ends rumbo comes with, which know none
-of them.
+them are the providers, extensions, and front ends rumbo comes with, which
+know none of them.
 
 ## The core
 
@@ -271,8 +271,8 @@ under it is given what it needs, and reads nothing by itself.
 
 **Command line** (`args.rs`). What rumbo is asked to do: start a front end
 and be its host, or be the host of the front end that started it, in a new
-session or one that is continued; be one of the providers it comes with; or
-one of the commands below.
+session or one that is continued; be a provider or an extension it comes
+with; or one of the commands below.
 
 **Sessions** (`sessions.rs`). The stored sessions, listed for a person or
 for a front end, renamed, and deleted; and what one holds, its entries and
@@ -339,23 +339,38 @@ so there is nothing else to install. They depend on no layer: what they share
 of the protocol, the provider's end of the connection and what travels over
 it, is a crate of its own (`crates/serve`), as the front end's end is.
 
+## The MCP adapter
+
+`rumbo extend mcp` (`crates/extensions`) makes one MCP server an extension.
+The host speaks only the Agent Extension Protocol to it, through the same
+program-side machinery as the providers (`crates/serve`). The adapter owns
+the server process or HTTP session. It translates the tools the person
+chose and maps their names back on each call. If the server requires a
+sign-in, the adapter can offer that function before it has any tools. A
+change in sign-in tells the host to get fresh declarations for the next run.
+
+## Reaching servers
+
+Providers and the MCP adapter share HTTP and event streams (`crates/http`),
+not the APIs they speak over them.
+
 **Credentials** (`crates/credentials`). A key is in the environment, or is
 given once by the person, through the provider's function to sign in, and kept
 in a file of rumbo's directory that only the user can read. It is kept by the
 address of its server, so a key never goes to another server than the one it
 was given for. It is the file the rumbo written in Go keeps, so a sign-in of
-one is the other's too. Only the providers use this crate: the host neither
-reads nor sees a credential.
+one is the other's too. Providers and the MCP adapter use this crate; the
+host does not read it.
 
-**Signing in** (`crates/signin`, `crates/providers/src/chatgpt`). A server
+**Signing in** (`crates/signin`). A server
 with accounts gives no key: the person agrees in their browser, which comes
-back to an address where the provider waits on their own machine, or whose
+back to an address where the program waits on their own machine, or whose
 address they paste when the browser runs on another. What that gives expires
 and is renewed with a token that works once. So only one process renews it at
 a time, under the lock of the file it is kept in, the others take what that
 one got, and a renewal that began is finished even if who asked for it is
-cancelled. Whose account it is is taken only from a proof that the server
-signed.
+cancelled. ChatGPT checks a signed proof of identity. For MCP, the server
+directs the adapter to the authorization service that issues its tokens.
 
 ## The front ends rumbo comes with
 
@@ -426,9 +441,9 @@ What the processes of the harness use is asked of `ps`, which Windows does
 not have, so there the harness says that it cannot tell
 (`crates/agent/src/processes.rs`).
 
-The connections of the providers are encrypted by the system's own library
+HTTPS connections use the system's own encryption library
 on macOS and Windows. Linux has no such one, so there it is a library built
-with rumbo (`crates/providers/Cargo.toml`), part of which is in C: building or
+with rumbo (`crates/http/Cargo.toml`), part of which is in C: building or
 checking rumbo for Linux takes a C compiler for Linux, from any system.
 
 ## Rules the design depends on

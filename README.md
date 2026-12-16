@@ -133,6 +133,26 @@ does, added with its command:
 rumbo extension add notes python3 /path/to/rumbo/examples/extension.py
 ```
 
+An MCP server can be an extension, too. Give `rumbo extend mcp` the command
+that starts it, or set `url` for a server that speaks Streamable HTTP:
+
+```sh
+rumbo extension add books '{self}' extend mcp /path/to/books-server
+rumbo extension add -config '{"url":"https://example.org/mcp","prefix":"docs_"}' \
+  docs '{self}' extend mcp
+rumbo extension show docs
+```
+
+If the server requires sign-in, use `/docs-login` in the terminal. Set
+`client_id` if you registered a client yourself. For a fixed token instead,
+set `token_env` to the **name** of the environment variable that holds it.
+Authentication requires HTTPS except on loopback. `/docs-logout` forgets the
+local sign-in. Changes to the tools take effect on the next run.
+
+`/docs-tools` lists the original tool names. By default the model gets all
+of them. Use `rumbo extension set docs tools=find,read` to choose just those
+two; with the prefix above the model sees `docs_find` and `docs_read`.
+
 A plugin brings programs and skills all at once, from a directory or a Git
 repository, as [examples/plugin](examples/plugin) does:
 
@@ -146,7 +166,6 @@ you, without asking and without a sandbox.
 
 ## What is not there yet
 
-- The extension for the MCP servers.
 - In its terminal UI, more than one session at a time.
 - The `computer` tool.
 

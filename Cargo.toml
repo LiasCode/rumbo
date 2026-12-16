@@ -19,8 +19,10 @@ rumbo-client = { path = "crates/client" }
 rumbo-core = { path = "crates/core" }
 rumbo-credentials = { path = "crates/credentials" }
 rumbo-extension = { path = "crates/extension" }
+rumbo-extensions = { path = "crates/extensions" }
 rumbo-files = { path = "crates/files" }
 rumbo-frontend = { path = "crates/frontend" }
+rumbo-http = { path = "crates/http" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
 rumbo-plain = { path = "crates/plain" }
 rumbo-procgroup = { path = "crates/procgroup" }

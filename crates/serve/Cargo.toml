@@ -1,6 +1,6 @@
 [package]
 name = "rumbo-serve"
-description = "The program's end of the Agent Provider Protocol, for the providers rumbo comes with"
+description = "The program's end of the protocols of providers and extensions, for those rumbo comes with"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }

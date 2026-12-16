@@ -1538,6 +1538,7 @@ dependencies = [
  "chrono",
  "rumbo-agent",
  "rumbo-core",
+ "rumbo-extensions",
  "rumbo-files",
  "rumbo-frontend",
  "rumbo-plain",
@@ -1612,6 +1613,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rumbo-extensions"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest",
+ "rumbo-credentials",
+ "rumbo-http",
+ "rumbo-procgroup",
+ "rumbo-serve",
+ "rumbo-signin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "rumbo-files"
 version = "0.1.0"
 dependencies = [
@@ -1632,6 +1652,18 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "rumbo-http"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "reqwest",
+ "rumbo-serve",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -1684,10 +1716,10 @@ dependencies = [
  "base64",
  "chrono",
  "getrandom 0.4.4",
- "memchr",
  "reqwest",
  "rsa",
  "rumbo-credentials",
+ "rumbo-http",
  "rumbo-jsonrpc",
  "rumbo-serve",
  "rumbo-signin",
@@ -1733,7 +1765,12 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
+ "reqwest",
+ "rumbo-credentials",
+ "rumbo-http",
  "rumbo-serve",
+ "serde",
+ "serde_json",
  "sha2",
  "subtle",
  "tokio",

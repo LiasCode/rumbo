@@ -1,12 +1,12 @@
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response, StatusCode};
 use rumbo_credentials::Store;
+use rumbo_http::{self as http, Overflows, Refused};
 use rumbo_serve::wire::Function;
 use rumbo_serve::{Caller, Failure};
 use serde_json::Value;
 
 use crate::Place;
-use crate::http::{self, Overflows, Refused};
 
 /// A server that is reached with an API key, or without one when it asks
 /// for none. The key comes from the environment, or else from what `login`
@@ -43,18 +43,19 @@ pub fn functions() -> [Function; 3] {
     [
         Function {
             name: "login",
-            description: "Store an API key for this server, once it is checked to work",
+            description: "Store an API key for this server, once it is checked to work".into(),
             ..Function::default()
         },
         Function {
             name: "logout",
-            description: "Remove the API key login stored",
+            description: "Remove the API key login stored".into(),
             confirm: "This removes the API key that login stored for this server. A key in the \
                       environment is not touched.",
+            ..Function::default()
         },
         Function {
             name: "account",
-            description: "Say which key this provider uses, and where it comes from",
+            description: "Say which key this provider uses, and where it comes from".into(),
             ..Function::default()
         },
     ]

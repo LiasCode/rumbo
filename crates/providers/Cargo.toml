@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rumbo-credentials.workspace = true
+rumbo-http.workspace = true
 rumbo-serve.workspace = true
 rumbo-signin.workspace = true
 
@@ -18,7 +19,6 @@ async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
-memchr.workspace = true
 reqwest.workspace = true
 rsa = { workspace = true, features = ["pkcs1v15"] }
 serde.workspace = true
@@ -26,14 +26,6 @@ serde_json.workspace = true
 sha2 = { workspace = true, features = ["oid"] }
 tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
 url = { workspace = true, features = ["serde"] }
-
-# macOS and Windows have a TLS of their own, which needs nothing built to
-# be used. On the others it is rustls, whose cryptography is in C.
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
-reqwest = { workspace = true, features = ["native-tls"] }
-
-[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
-reqwest = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
 rumbo-jsonrpc.workspace = true

@@ -3,6 +3,7 @@ use std::io;
 use std::panic;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::Serialize;
@@ -14,6 +15,9 @@ use tokio::task::JoinSet;
 
 use crate::failure::Failure;
 use crate::wire;
+
+/// How long what is running gets to end by itself.
+const MOMENT: Duration = Duration::from_secs(1);
 
 /// What reads the host's messages and runs its requests. What every
 /// protocol has is handled here: the answers to what a request asked,
@@ -41,6 +45,11 @@ impl Request {
 
         serde_json::from_str(written)
             .map_err(|error| Failure::coded(jsonrpc::INVALID_PARAMS, error.to_string()))
+    }
+
+    /// Why one that came before the program started is not answered.
+    pub fn early(&self) -> Failure {
+        Failure::new(format!("{} came before initialize", self.method))
     }
 
     /// Why a method nobody knows is not answered.
@@ -171,6 +180,20 @@ impl<R: AsyncRead + Unpin> Server<R> {
 
             id
         });
+    }
+
+    /// Waits a moment for what is running to end by itself, and cancels the
+    /// rest.
+    pub async fn finish(&mut self) {
+        let ending = async {
+            while let Some(ended) = self.tasks.join_next().await {
+                self.forget(ended);
+            }
+        };
+
+        let _ = tokio::time::timeout(MOMENT, ending).await;
+
+        self.stop().await;
     }
 
     fn forget(&mut self, ended: Result<i64, tokio::task::JoinError>) {
@@ -322,5 +345,12 @@ impl Caller {
         let answer: wire::Answered = self.host.request(wire::ASK, &ask).await?;
 
         Ok(answer.text)
+    }
+
+    /// Tells the host that what the extension declared is no longer so: it
+    /// starts it again before the next run, to hear what it declares then.
+    pub fn changed(&self) {
+        self.host
+            .send(jsonrpc::notification(wire::CHANGED, &wire::Empty {}));
     }
 }

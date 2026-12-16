@@ -366,6 +366,10 @@ const EXTENSION_USAGE: &str = "usage:
   rumbo extension add [-config <json>] [-replaces <tool>,...] <name> <command>...
   rumbo extension rm <name>                         remove yours, or what you set for a plugin's
 
+To use an MCP server, register {self} extend mcp followed by its command, or
+set url in -config instead. The optional fields are prefix, tools (comma-separated),
+and for HTTP, token_env or client_id.
+
 An extension is any program that speaks the Agent Extension Protocol on its
 stdin and stdout. {self} in the command is the rumbo executable. It is started
 with the others before anything is kept of it, which is the test that it works.";

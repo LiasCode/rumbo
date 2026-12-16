@@ -1,20 +1,8 @@
-//! What a provider is given to work with: its configuration when it
-//! starts, and the options of each request.
+//! The options of a request these providers have.
 
 use rumbo_serve::Failure;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
-
-/// Reads the configuration the host gives, where every field that is
-/// missing has its default.
-pub fn configuration<T: DeserializeOwned + Default>(given: Option<Value>) -> Result<T, Failure> {
-    match given {
-        None | Some(Value::Null) => Ok(T::default()),
-        Some(given) => serde_json::from_value(given)
-            .map_err(|error| Failure::new(format!("invalid config: {error}"))),
-    }
-}
 
 /// The options these providers describe. One they do not is an error.
 #[derive(Default, Deserialize)]

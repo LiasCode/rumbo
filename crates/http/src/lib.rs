@@ -10,6 +10,7 @@ use rumbo_serve::Failure;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use url::{Url, form_urlencoded};
 
 /// How much of what a server says of a failure is told, in characters.
 const TOLD: usize = 2000;
@@ -82,6 +83,19 @@ pub fn written<T: Serialize>(request: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(request).map_err(|error| Failure::new(error.to_string()))
 }
 
+/// A request that posts a form, to a server that answers with JSON.
+pub fn form(client: &Client, address: Url, fields: &[(&str, &str)]) -> RequestBuilder {
+    let body = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish();
+
+    client
+        .post(address)
+        .header("accept", "application/json")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+}
+
 /// Reads an answer that is JSON, whole.
 pub async fn read<T: DeserializeOwned>(response: Response) -> Result<T, Failure> {
     let said = response.text().await.map_err(|error| lost(&error))?;
@@ -101,7 +115,7 @@ pub fn is_temporary(status: StatusCode) -> bool {
 
 /// What a server answered, in words: its status, and the message it gives,
 /// or all it says when it is not in the form the APIs share.
-fn refusal(status: StatusCode, said: &str) -> String {
+pub fn refusal(status: StatusCode, said: &str) -> String {
     let read: Option<Value> = serde_json::from_str(said).ok();
 
     let message = read
@@ -136,7 +150,7 @@ fn lost(error: &reqwest::Error) -> Failure {
 }
 
 /// An error with what caused it, which is where the reason is.
-fn words(error: &reqwest::Error) -> String {
+pub fn words(error: &reqwest::Error) -> String {
     let mut said = error.to_string();
     let mut cause = error.source();
 
@@ -180,7 +194,8 @@ impl Events {
         Ok(None)
     }
 
-    async fn line(&mut self) -> Result<Option<String>, Failure> {
+    /// The next line, for an API whose events take more than one.
+    pub async fn line(&mut self) -> Result<Option<String>, Failure> {
         loop {
             if let Some(end) = memchr::memchr(b'\n', &self.held[self.looked..]) {
                 let rest = self.held.split_off(self.looked + end + 1);

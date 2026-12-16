@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{TimeDelta, Utc};
 use rumbo_credentials::{Grant, Registration, Store};
 use rumbo_providers::{Addresses, Place, Which};
 use rumbo_signin::Browser;
@@ -305,7 +305,7 @@ async fn requests_use_the_plan_and_renew_the_sign_in() {
     let mut host = signed_in(&openai, &home).await;
 
     let before = change(&home, |grant| {
-        grant.expires_at = Utc::now() + TimeDelta::seconds(30);
+        grant.expires_at = Some(Utc::now() + TimeDelta::seconds(30));
     });
 
     // About to expire, it is renewed before the request.
@@ -357,7 +357,7 @@ async fn requests_at_once_renew_the_sign_in_once() {
     let mut one = signed_in(&openai, &home).await;
     let mut another = started(&openai, &home, no_browser(), json!({})).await;
 
-    change(&home, |grant| grant.expires_at = Utc::now());
+    change(&home, |grant| grant.expires_at = Some(Utc::now()));
     openai.state().slow = true;
 
     one.send("complete", said(MODEL, "one")).await;
@@ -387,7 +387,7 @@ async fn cancelling_a_request_does_not_lose_the_sign_in_it_was_renewing() {
     let home = tempfile::tempdir().unwrap();
     let mut host = signed_in(&openai, &home).await;
 
-    change(&home, |grant| grant.expires_at = Utc::now());
+    change(&home, |grant| grant.expires_at = Some(Utc::now()));
     openai.state().slow = true;
 
     let is_renewing = || {
@@ -424,7 +424,7 @@ async fn a_sign_in_is_not_renewed_before_the_server_takes_it() {
     let mut host = signed_in(&openai, &home).await;
 
     let kept = change(&home, |grant| {
-        grant.expires_at = Utc::now() + TimeDelta::seconds(30);
+        grant.expires_at = Some(Utc::now() + TimeDelta::seconds(30));
         grant.refresh_after = Some(Utc::now() + TimeDelta::seconds(3600));
     });
 
@@ -433,7 +433,7 @@ async fn a_sign_in_is_not_renewed_before_the_server_takes_it() {
 
     assert_eq!(tokens(&openai), [kept.access_token]);
 
-    change(&home, |grant| grant.expires_at = DateTime::UNIX_EPOCH);
+    change(&home, |grant| grant.expires_at = None);
 
     let (code, why) = host.complete(said(MODEL, "hello")).await.unwrap_err();
 
@@ -449,7 +449,7 @@ async fn a_sign_in_that_is_over_asks_to_sign_in_again() {
     let mut host = signed_in(&openai, &home).await;
 
     change(&home, |grant| {
-        grant.expires_at = Utc::now();
+        grant.expires_at = Some(Utc::now());
         grant.refresh_token = "refresh-used".to_string();
     });
 
@@ -471,7 +471,7 @@ async fn a_renewal_for_another_account_ends_the_sign_in() {
     let home = tempfile::tempdir().unwrap();
     let mut host = signed_in(&openai, &home).await;
 
-    change(&home, |grant| grant.expires_at = Utc::now());
+    change(&home, |grant| grant.expires_at = Some(Utc::now()));
     openai.state().claims = json!({"sub": "user-2"});
 
     let (_, why) = host.complete(said(MODEL, "hello")).await.unwrap_err();

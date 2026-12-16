@@ -1207,7 +1207,7 @@ async fn help_and_version_need_nothing() {
     let (code, _, said) = home.said(&["extend"]).await;
 
     assert_eq!(code, Some(1));
-    assert!(said.contains("rumbo extend is not there yet"), "{said}");
+    assert!(said.contains("usage: rumbo extend mcp"), "{said}");
 }
 
 /// rumbo starts a front end it is given the protocol on file descriptors,
@@ -2355,4 +2355,41 @@ async fn a_session_shows_its_entries_and_each_request_as_it_was_sent() {
 
         assert!(said.contains(why), "{said}");
     }
+}
+
+#[tokio::test]
+async fn a_command_can_be_registered_as_an_mcp_server() {
+    let home = Home::new("");
+    let command: Vec<String> =
+        serde_json::from_str(&home.placed(&canned("HOME", "books"))).unwrap();
+    let replies = [
+        json!({"id":1,"result":{"serverInfo":{"name":"books"},"protocolVersion":"2025-06-18"}}),
+        json!({"method":"notifications/message"}),
+        json!({"id":2,"result":{"tools":[{"name":"find","title":"Find a book"}]}}),
+        json!({}),
+    ];
+    let lines: String = replies
+        .iter()
+        .map(|message| format!("{message}\n"))
+        .collect();
+    std::fs::write(home.path().join("books.replies"), lines).unwrap();
+
+    let mut add = vec![
+        "extension",
+        "add",
+        "-config",
+        r#"{"prefix":"book_"}"#,
+        "books",
+        "{self}",
+        "extend",
+        "mcp",
+    ];
+    add.extend(command.iter().map(String::as_str));
+    done(&home, &add).await;
+    let shown = done(&home, &["extension", "show", "books"]).await;
+    assert!(shown.contains("book_find"), "{shown}");
+    let sent = home.requests("books");
+    assert_eq!(sent[0]["method"], "initialize");
+    assert_eq!(sent[1]["method"], "notifications/initialized");
+    assert_eq!(sent[2]["method"], "tools/list");
 }

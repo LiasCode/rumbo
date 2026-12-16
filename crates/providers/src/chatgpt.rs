@@ -12,16 +12,17 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rumbo_credentials::{Registration, Store};
+use rumbo_http as http;
 use rumbo_serve::wire::{
     Choice, Complete, Completed, Description, Function, Kind as Type, Listed, Listing,
 };
 use rumbo_serve::{Caller, Failure, Hello, Provider};
-use rumbo_signin::{Browser, Visit, random};
+use rumbo_signin::{Browser, Visit, hold, random};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::openai::responses::Responses;
-use crate::{Place, config, http};
+use crate::{Place, config};
 use issuer::Request;
 use plan::Plan;
 
@@ -83,7 +84,7 @@ pub struct ChatGpt {
 
 impl ChatGpt {
     pub fn start(place: &Place, given: Option<Value>) -> Result<(Self, Hello), Failure> {
-        let config: Config = config::configuration(given)?;
+        let config: Config = rumbo_serve::configuration(given)?;
 
         let hello = Hello {
             name: NAME,
@@ -129,6 +130,7 @@ impl ChatGpt {
             .map(|model| Listing {
                 value: model.slug,
                 label: model.display_name,
+                ..Listing::default()
             });
 
         Ok(Listed {
@@ -172,8 +174,7 @@ impl ChatGpt {
             ..known
         };
 
-        self.plan
-            .hold()
+        hold(store)
             .await?
             .set_registration(RESOURCE, &known)
             .map_err(words)?;
@@ -202,8 +203,7 @@ impl ChatGpt {
             said.push_str(", in place of the account signed in before");
         }
 
-        self.plan
-            .hold()
+        hold(store)
             .await?
             .set_grant(RESOURCE, Some(grant))
             .map_err(words)?;
@@ -218,7 +218,7 @@ impl ChatGpt {
     /// This installation as OpenAI knows it, which has had a name since
     /// before it first signed in.
     async fn registration(&self) -> Result<Registration, Failure> {
-        let held = self.plan.hold().await?;
+        let held = hold(&self.plan.store).await?;
 
         let mut known = self.plan.store.registration(RESOURCE).map_err(words)?;
 
@@ -232,7 +232,7 @@ impl ChatGpt {
 
     /// Forgets the sign-in here, and asks OpenAI to take it back.
     async fn logout(&self) -> Result<String, Failure> {
-        let held = self.plan.hold().await?;
+        let held = hold(&self.plan.store).await?;
         let store = &self.plan.store;
 
         let Some(grant) = store.grant(RESOURCE).map_err(words)? else {
@@ -341,24 +341,26 @@ fn description() -> Description {
         functions: vec![
             Function {
                 name: "models",
-                description: "List the models your ChatGPT plan can use",
+                description: "List the models your ChatGPT plan can use".into(),
                 ..Function::default()
             },
             Function {
                 name: "login",
-                description: "Sign in with ChatGPT, so requests use your ChatGPT plan",
+                description: "Sign in with ChatGPT, so requests use your ChatGPT plan".into(),
                 ..Function::default()
             },
             Function {
                 name: "logout",
-                description: "Sign out of ChatGPT",
+                description: "Sign out of ChatGPT".into(),
                 confirm: "This signs rumbo out of ChatGPT on this computer, and requests stop \
                           using your plan until you sign in again.",
+                ..Function::default()
             },
             Function {
                 name: "account",
                 description: "Say which ChatGPT account requests use, and where to manage its \
-                              usage",
+                              usage"
+                    .into(),
                 ..Function::default()
             },
         ],

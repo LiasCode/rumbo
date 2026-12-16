@@ -30,8 +30,8 @@ the Claude API, the one of OpenAI's API and of the servers that speak it, and
 the one of the plan a person has with ChatGPT.
 
 **Credential.** What proves to a server who asks, such as a key or a sign-in.
-It belongs to the provider: it comes from the environment, or from what the
-person gave when they signed in, and no other part of rumbo sees it.
+It belongs to the provider or extension that reaches that server, not to
+the host. It comes from the environment or from signing in.
 
 **Sign-in.** What a person gives rumbo by agreeing in their browser, instead
 of a key, to use an account of theirs. It expires, and is renewed while the
@@ -138,6 +138,10 @@ for a front end. It is what the host of a front end is.
 **Extension.** A program that gives the model tools besides rumbo's own,
 tells it things when a run starts, or gives the person functions. The host
 starts it as a process and speaks the Agent Extension Protocol with it.
+
+**MCP.** The Model Context Protocol, which lets a server offer tools to a
+client. The MCP adapter is that client to the server and an extension to
+rumbo. Each registered server has its own extension name.
 
 **Function of an extension.** Something a person can ask of an extension,
 which the model is not told of. A front end offers it as a command named

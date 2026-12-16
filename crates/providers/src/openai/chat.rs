@@ -1,12 +1,12 @@
 //! The Chat Completions API.
 
+use rumbo_http::{self as http, Events};
 use rumbo_serve::wire::{self, Block, Complete, Completed, Message, Role, Stop, Usage};
 use rumbo_serve::{Caller, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::failure;
-use crate::http::{self, Events};
 use crate::server::Server;
 
 const PATH: &str = "/chat/completions";

@@ -32,6 +32,7 @@ impl Sent {
 #[derive(Clone)]
 pub enum Reply {
     Whole(u16, String),
+    Headers(u16, String, String),
     /// The start of an answer, and then the connection is closed.
     Cut(String),
     /// That it is at another address.
@@ -188,6 +189,13 @@ async fn respond(stream: &mut BufReader<TcpStream>, reply: Reply) -> bool {
 
     let (status, body, length) = match reply {
         Reply::Whole(status, body) => {
+            let length = body.len();
+
+            (status, body, length)
+        }
+
+        Reply::Headers(status, headers, body) => {
+            more = headers;
             let length = body.len();
 
             (status, body, length)
