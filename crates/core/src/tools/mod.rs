@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::tool::{Tool, ToolError};
 use bash::Bash;
+use clip::clip;
 use edit::Edit;
 use read::Read;
 use state::State;
@@ -44,6 +45,13 @@ impl Tools {
             Arc::new(Edit::new(self.state.clone())),
             Arc::new(Bash::new(self.state.clone())),
         ]
+    }
+
+    /// Bounds what a tool that is none of these puts in the conversation,
+    /// as theirs is bounded: a long text keeps its beginning and its end,
+    /// and says where the model can read the rest.
+    pub fn clip(&self, output: &str) -> String {
+        clip(output, &self.state.saved)
     }
 
     /// The process groups the model started in the background, each by the

@@ -49,7 +49,7 @@ pub trait Host: Send + Sync {
     /// start. It is called as requests arrive, before the next one is read,
     /// so what it decides holds for the requests after it. The work reports
     /// to `run`, hears from it, and stops when it is cancelled.
-    fn start(&self, params: RunParams, run: Arc<Run>) -> Result<Work, String>;
+    fn start(self: Arc<Self>, params: RunParams, run: Arc<Run>) -> Result<Work, String>;
 
     /// Says what the provider offers and what is in force.
     async fn describe(&self) -> Result<Described, String>;

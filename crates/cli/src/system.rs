@@ -131,12 +131,8 @@ impl Setting {
     /// such value.
     fn value(&self, written: &str, config: &Config, home: &Home) -> Result<Value, Error> {
         match self.takes {
-            Takes::Program(Kind::Provider) => {
-                programs::provider(config, home, written)?;
-            }
-
-            Takes::Program(Kind::Frontend) => {
-                programs::frontend(config, home, written)?;
+            Takes::Program(kind) => {
+                programs::program(config, home, kind, written)?;
             }
 
             Takes::Count => {

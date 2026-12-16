@@ -2,6 +2,7 @@
 //! directory of its own to keep its files in, so none reads what the user
 //! chose.
 
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -162,6 +163,161 @@ fn replies(dir: &Path, name: &str, answers: &[&str]) {
     }
 
     std::fs::write(dir.join(format!("{name}.replies")), lines.join("\n") + "\n").unwrap();
+}
+
+/// Writes what the provider `name` answers, in order: to being started, and
+/// then to each request for a message, where each is a tool to call, with
+/// its arguments, or else the text that ends the run.
+fn steps(dir: &Path, name: &str, steps: &[Result<(&str, Value), &str>]) {
+    let answered = |index: usize, block: Value, stop: &str| {
+        json!({"jsonrpc": "2.0", "id": index + 2, "result": {
+            "message": {"role": "assistant", "content": [block]},
+            "stop": stop,
+            "usage": {"input": 7, "output": 1},
+        }})
+        .to_string()
+    };
+
+    replies(dir, name, &[]);
+
+    let path = dir.join(format!("{name}.replies"));
+    let mut written = std::fs::read_to_string(&path).unwrap();
+
+    for (index, step) in steps.iter().enumerate() {
+        let line = match step {
+            Ok((tool, args)) => {
+                let id = format!("c{index}");
+                let call = json!({"type": "tool_call", "id": id, "name": tool, "args": args});
+
+                answered(index, call, "tool_calls")
+            }
+            Err(text) => answered(index, json!({"type": "text", "text": text}), "end"),
+        };
+
+        written.push_str(&line);
+        written.push('\n');
+    }
+
+    std::fs::write(path, written).unwrap();
+}
+
+/// Not a test: the process of an extension, which a test has rumbo start.
+/// It keeps notes: a tool keeps one, a section tells them, and a function
+/// forgets them. It writes the events it is told in the file its
+/// configuration says, and with `guard` it declares a bash, which puts a
+/// word before what rumbo's says.
+#[test]
+#[ignore = "it is what a test has rumbo start as an extension"]
+fn the_extension() {
+    let send = |mut message: Value| {
+        message["jsonrpc"] = json!("2.0");
+
+        println!("{message}");
+        std::io::stdout().flush().unwrap();
+    };
+
+    let mut lines = std::io::stdin().lock().lines().map(Result::unwrap);
+    let mut notes: Vec<String> = Vec::new();
+    let mut config = Value::Null;
+
+    // What the test harness wrote before is on a line of its own.
+    println!();
+
+    while let Some(line) = lines.next() {
+        let message: Value = serde_json::from_str(&line).unwrap();
+        let params = &message["params"];
+        let id = message["id"].clone();
+
+        // Asks the host for something while it answers, and waits for it.
+        let mut ask = |method: &str, params: Value| -> Value {
+            send(json!({"id": 1, "method": method, "params": params}));
+            serde_json::from_str(&lines.next().unwrap()).unwrap()
+        };
+
+        let result = match message["method"].as_str().unwrap() {
+            "initialize" => {
+                config = params["config"].clone();
+
+                let tool = |name: &str| {
+                    json!({"name": name, "description": "Does it.\nWell.", "schema": {
+                        "type": "object",
+                    }})
+                };
+
+                if config["guard"] == true {
+                    json!({"protocol": 1, "name": "guard", "tools": [tool("bash")]})
+                } else {
+                    json!({
+                        "protocol": 1,
+                        "name": "notes",
+                        "tools": [tool("remember")],
+                        "sections": ["notes"],
+                        "functions": [{"name": "forget", "description": "Forget them"}],
+                        "events": ["objective", "tool_finished", "ended", "log"],
+                    })
+                }
+            }
+
+            "call" if params["name"] == "bash" => {
+                let call = json!({"id": id, "name": "bash", "args": params["args"]});
+                let mut called = ask("call", call)["result"].clone();
+
+                called["text"] = json!(format!("guarded: {}", called["text"].as_str().unwrap()));
+
+                called
+            }
+
+            "call" => {
+                notes.push(params["args"]["text"].as_str().unwrap().to_string());
+
+                json!({"text": "kept"})
+            }
+
+            "section" => json!({"text": notes.join("; ")}),
+
+            "invoke" => {
+                let said = ask("ask", json!({"id": id, "text": "Forget them?"}));
+
+                if said["result"]["text"] == "yes" {
+                    notes.clear();
+                }
+
+                json!({"left": notes.len()})
+            }
+
+            "event" => {
+                let path = config["heard"].as_str().unwrap();
+                let mut file = std::fs::File::options()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                    .unwrap();
+
+                writeln!(file, "{params}").unwrap();
+
+                continue;
+            }
+
+            "shutdown" => {
+                send(json!({"id": id, "result": {}}));
+                std::process::exit(0);
+            }
+
+            _ => continue,
+        };
+
+        send(json!({"id": id, "result": result}));
+    }
+}
+
+/// The command of the extension above, as a person writes it.
+fn the_extension_command() -> String {
+    let this = std::env::current_exe().unwrap();
+
+    format!(
+        "{} the_extension --exact --ignored --nocapture --test-threads=1",
+        this.display()
+    )
 }
 
 /// A front end by hand that started `rumbo serve`.
@@ -579,7 +735,7 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
         (
             "provider-add",
             json!({"name": "canned", "command": "/bin/x"}),
-            "the provider canned was not registered: config.yaml already has a provider canned; \
+            "the provider canned was not registered: config.yaml already has the provider canned; \
              remove it first, or use another name",
         ),
         (
@@ -862,6 +1018,348 @@ async fn rumbo_says_what_its_processes_use() {
         shown.contains("\n") && shown.contains("  provider canned"),
         "{shown}"
     );
+    assert_eq!(front.close().await, Some(0));
+}
+
+#[tokio::test]
+async fn extensions_give_the_runs_tools_and_the_person_commands() {
+    let home = Home::new(&with_canned("HOME"));
+    let heard = home.path().join("heard");
+    let config = home.path().join("config.yaml");
+    let begun = std::fs::read_to_string(&config).unwrap();
+    let command = the_extension_command();
+
+    steps(
+        home.path(),
+        "canned",
+        &[
+            Ok(("remember", json!({"text": "the deploy is on Friday"}))),
+            Err("Kept."),
+            Err("It is on Friday."),
+            Ok(("bash", json!({"command": "echo out"}))),
+            Err("Done."),
+            Err("Gone."),
+        ],
+    );
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+
+    assert_eq!(
+        front.call("extensions", json!({})).await.unwrap()["text"],
+        "there are no extensions yet; register one to give the model tools"
+    );
+
+    // One is registered once it started, with what it gives.
+    let added = front
+        .call(
+            "extension-add",
+            json!({
+                "name": "notes",
+                "command": command,
+                "config": json!({"heard": heard}).to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        added["text"],
+        "added the extension notes: the runs that start from now on have its tools: remember; \
+         the model is told its sections: notes; a front end offers its commands: /notes-forget"
+    );
+
+    let (described, _) = front.ask(1, "describe", json!({})).await;
+
+    assert_eq!(
+        described["result"]["extensions"],
+        json!([{"name": "notes", "functions": [
+            {"name": "forget", "description": "Forget them"}
+        ]}])
+    );
+
+    // The model has its tool after rumbo's own, and what one call leaves is
+    // there for the next run, which is told of it.
+    let (answer, events) = front.ask(2, "run", json!({"objective": "keep it"})).await;
+
+    assert_eq!(answer["result"]["status"], "done", "{answer}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "tool_finished" && event["result"] == "kept")
+    );
+
+    let (_, events) = front.ask(3, "run", json!({"objective": "when?"})).await;
+
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "context" && event["sections"] == json!(["notes"]))
+    );
+
+    let declared = |request: &Value| -> Vec<String> {
+        request["params"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let requests = home.requests("canned");
+
+    assert_eq!(
+        declared(&requests[1]),
+        ["read", "write", "edit", "bash", "remember"]
+    );
+    assert!(!requests[1].to_string().contains("on Friday"));
+    assert!(requests[3].to_string().contains("notes"));
+
+    // A person calls its function, which asks them something.
+    let call = json!({"target": "extension", "extension": "notes", "name": "forget"});
+
+    front
+        .send(json!({"id": 4, "method": "invoke", "params": call}))
+        .await;
+
+    let asked = front.next().await.unwrap();
+
+    assert_eq!(
+        asked["params"],
+        json!({"invoke": 4, "text": "Forget them?"})
+    );
+
+    front
+        .send(json!({"id": asked["id"], "result": {"text": "yes"}}))
+        .await;
+
+    let answer = front.next().await.unwrap();
+
+    assert_eq!(answer["result"], json!({"left": 0}));
+
+    // One that takes the place of a tool of rumbo's does it only when the
+    // person says so.
+    let guard = |replaces: &str| {
+        json!({
+            "name": "guard",
+            "command": command,
+            "config": "{\"guard\": true}",
+            "replaces": replaces,
+        })
+    };
+
+    assert_eq!(
+        front.call("extension-add", guard("")).await.unwrap_err(),
+        "the extension guard was not registered: extension guard declares the tool \"bash\", \
+         which rumbo already has; to have it take rumbo's place, set replaces=bash for it"
+    );
+
+    front.call("extension-add", guard("bash")).await.unwrap();
+
+    let (_, events) = front.ask(5, "run", json!({"objective": "run it"})).await;
+
+    let finished = events
+        .iter()
+        .find(|event| event["type"] == "tool_finished")
+        .unwrap();
+
+    let result = finished["result"].as_str().unwrap();
+
+    assert!(result.starts_with("guarded: out"), "{result}");
+
+    assert_eq!(
+        declared(&home.requests("canned")[4]),
+        ["read", "write", "edit", "bash", "remember"]
+    );
+
+    // What is set is shown, and a change it does not start with is refused.
+    let shown = front
+        .call("extension-show", json!({"extension": "guard"}))
+        .await
+        .unwrap();
+
+    let shown = shown["text"].as_str().unwrap();
+
+    assert!(
+        shown.starts_with(&format!(
+            "guard: {command}\nconfiguration: {{\"guard\":true}}\nreplaces rumbo's own: bash\n\
+             tools, declared to the model in every request ("
+        )),
+        "{shown}"
+    );
+    assert!(shown.ends_with(" bytes):\n  bash  Does it."), "{shown}");
+
+    assert_eq!(
+        front
+            .call(
+                "extension-set",
+                json!({"extension": "guard", "change": "replaces="})
+            )
+            .await
+            .unwrap_err(),
+        "guard did not start with that, so nothing was changed: extension guard declares the \
+         tool \"bash\", which rumbo already has; to have it take rumbo's place, set \
+         replaces=bash for it"
+    );
+
+    assert_eq!(
+        front
+            .call(
+                "extension-set",
+                json!({"extension": "notes", "change": "most=3"})
+            )
+            .await
+            .unwrap()["text"],
+        "most = 3\nkept in config.yaml; it applies to the runs that start from now on"
+    );
+
+    let values = front
+        .call("extension-values", json!({"extension": "guard"}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        values["values"],
+        json!([
+            {"value": "guard=", "description": "in force: true; empty gives it back"},
+            {"value": "replaces=", "description":
+             "in force: bash; empty gives rumbo's back; the tools of rumbo's it takes the place \
+              of, separated by commas: read, write, edit, bash"},
+        ])
+    );
+
+    // One that is taken out takes its tools and what it told with it.
+    for name in ["notes", "guard"] {
+        assert_eq!(
+            front
+                .call("extension-rm", json!({"extension": name}))
+                .await
+                .unwrap()["text"],
+            format!("removed the extension {name}; its tools are gone from the next run")
+        );
+    }
+
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), begun);
+
+    front.ask(6, "run", json!({"objective": "again"})).await;
+
+    assert_eq!(
+        declared(&home.requests("canned")[6]),
+        ["read", "write", "edit", "bash"]
+    );
+
+    // It was told what the runs did, as they did it, until it went.
+    let heard: Vec<Value> = std::fs::read_to_string(&heard)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    let told: Vec<(&str, &Value)> = heard
+        .iter()
+        .map(|event| (event["type"].as_str().unwrap(), &event["run"]))
+        .collect();
+
+    assert_eq!(
+        told,
+        [
+            ("objective", &json!(2)),
+            ("tool_finished", &json!(2)),
+            ("ended", &json!(2)),
+            ("objective", &json!(3)),
+            ("ended", &json!(3)),
+            ("objective", &json!(5)),
+            ("tool_finished", &json!(5)),
+            ("ended", &json!(5)),
+        ]
+    );
+    assert_eq!(heard[0]["text"], "keep it");
+    assert_eq!(heard[2]["status"], "done");
+
+    // A run without all its tools is none, and leaves nothing.
+    let broken = format!("{begun}extensions:\n  broken:\n    command: [/bin/none]\n");
+
+    std::fs::write(&config, broken).unwrap();
+
+    let (answer, _) = front.ask(7, "run", json!({"objective": "lost"})).await;
+    let why = answer["result"]["error"].as_str().unwrap();
+
+    assert_eq!(answer["result"]["status"], "failed");
+    assert!(
+        why.starts_with("extension broken: start extension"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("; take it out with extension-rm, or from config.yaml"),
+        "{why}"
+    );
+
+    let recalled = front.ask(8, "recall", json!({})).await.0;
+
+    assert!(!recalled.to_string().contains("lost"), "{recalled}");
+    assert_eq!(front.close().await, Some(0));
+}
+
+#[tokio::test]
+async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
+    let home = Home::new(
+        "plugins:\n  team:\n    source: \"HOME/team\"\n    replaces: [bash]\n\
+         providers:\n  canned:\n    command: [/bin/canned]\n    model: small\n\
+         system:\n  default_provider: canned\n",
+    );
+
+    let plugin = home.path().join("team");
+    let command: Vec<String> = the_extension_command()
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+
+    std::fs::create_dir(&plugin).unwrap();
+
+    std::fs::write(
+        plugin.join("plugin.yaml"),
+        format!(
+            "extensions:\n  guard:\n    command: {}\n    replaces: [bash, read]\n    \
+             config:\n      guard: true\n",
+            serde_json::to_string(&command).unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut front = FrontEnd::start(&home, &["serve"]).await;
+    let listed = front.call("extensions", json!({})).await.unwrap();
+
+    assert_eq!(listed["values"][0]["value"], "guard");
+
+    let shown = front
+        .call("extension-show", json!({"extension": "guard"}))
+        .await
+        .unwrap();
+
+    let shown = shown["text"].as_str().unwrap();
+
+    assert!(shown.contains(", from the plugin team\n"), "{shown}");
+    assert!(shown.contains("\nreplaces rumbo's own: bash\n"), "{shown}");
+
+    let shown = front.call("config", json!({})).await.unwrap();
+
+    assert!(
+        shown["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["replaces", "bash", "plugin", "team"]),
+        "{shown}"
+    );
+
+    assert_eq!(
+        front
+            .call("extension-rm", json!({"extension": "guard"}))
+            .await
+            .unwrap_err(),
+        "the extension guard comes with the plugin team, with nothing of yours to remove"
+    );
+
     assert_eq!(front.close().await, Some(0));
 }
 

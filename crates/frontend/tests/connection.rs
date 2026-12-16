@@ -106,7 +106,7 @@ struct Scripted {
 
 #[async_trait]
 impl Host for Scripted {
-    fn start(&self, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
+    fn start(self: Arc<Self>, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
         if params.model == "none" {
             return Err("no model is chosen".to_string());
         }
@@ -118,6 +118,7 @@ impl Host for Scripted {
         self.described.notified().await;
 
         Ok(Described {
+            extensions: Vec::new(),
             provider: "canned".to_string(),
             model: "small".to_string(),
             ..Described::default()

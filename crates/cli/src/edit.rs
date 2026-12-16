@@ -173,6 +173,23 @@ fn forget(held: &mut Value, keys: &[String]) {
 fn put(written: &str, keys: &[String], value: &Value) -> Option<String> {
     let (last, holders) = keys.split_last()?;
 
+    // What holds other values, and is not there yet, is written as a person
+    // would: a line for each, and not all of them in one.
+    if let Value::Object(fields) = value
+        && !fields.is_empty()
+        && !holds(written, keys)
+    {
+        return fields
+            .iter()
+            .try_fold(written.to_string(), |written, (field, value)| {
+                put(
+                    &written,
+                    &[keys, std::slice::from_ref(field)].concat(),
+                    value,
+                )
+            });
+    }
+
     let (file, mut at) = match root(written) {
         Some(found) => found,
 
@@ -214,16 +231,27 @@ fn put(written: &str, keys: &[String], value: &Value) -> Option<String> {
     Some(file.to_string())
 }
 
+/// Whether there is something at `keys`.
+fn holds(written: &str, keys: &[String]) -> bool {
+    read(written).is_ok_and(|said| {
+        keys.iter()
+            .try_fold(&said, |at, key| at.get(key))
+            .is_some_and(|there| !there.is_null())
+    })
+}
+
 /// The order the settings of a program are written in, as a person expects
 /// to read them.
 const COMMAND: &str = "command";
 const MODEL: &str = "model";
+const REPLACES: &str = "replaces";
 const CONFIG: &str = "config";
 
-/// Sets `key` in a mapping. The model of a program that had none goes after
-/// its command and before its configuration.
+/// Sets `key` in a mapping. The model of a program that had none, or what
+/// it replaces, goes after its command and before its configuration.
 fn place(mapping: &Mapping, keys: &[String], key: &str, value: impl AsYaml) {
-    let of_a_program = keys.len() == 3 && key == MODEL && !mapping.contains_key(key);
+    let of_a_program =
+        keys.len() == 3 && [MODEL, REPLACES].contains(&key) && !mapping.contains_key(key);
 
     if of_a_program && mapping.contains_key(COMMAND) {
         mapping.insert_after(COMMAND, key, value);
@@ -318,6 +346,32 @@ frontends:
 
     fn take(written: &str, keys: &[&str]) -> String {
         edited(written, &Edit::take(keys)).unwrap()
+    }
+
+    #[test]
+    fn a_program_is_registered_as_a_person_would_write_it() {
+        let notes = json!({
+            "command": ["python3", "/notes.py"],
+            "replaces": ["bash"],
+            "config": {"most": 3, "where": {"dir": "/notes"}},
+        });
+
+        let registered = "\
+extensions:
+  notes:
+    command: [\"python3\", \"/notes.py\"]
+    replaces: [\"bash\"]
+    config:
+      most: 3
+      where:
+        dir: /notes
+";
+
+        let keys = ["extensions", "notes"];
+
+        assert_eq!(put("", &keys, notes.clone()), registered);
+        assert_eq!(put(OWN, &keys, notes), format!("{OWN}{registered}"));
+        assert_eq!(take(registered, &keys), "");
     }
 
     #[test]

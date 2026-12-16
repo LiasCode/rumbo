@@ -7,8 +7,9 @@ and never the other way.
 
 There are six layers: the core, which is the loop and the tools; on it the
 providers, which are how the loop reaches a model; on both, beside each
-other, the front ends, which are how a person reaches the loop, and the
-sessions, which are how a conversation is kept; on all of them the agent,
+other, the front ends, which are how a person reaches the loop, the
+sessions, which are how a conversation is kept, and the extensions, which
+are how the loop is given more tools; on all of them the agent,
 which puts them together and is the harness; and on the agent the program
 a person starts, which gives the harness what they chose for it. Beside
 them is the front end rumbo comes with, which knows none of them.
@@ -167,6 +168,32 @@ directory is told too, so it can be brought back to them; and what a
 session cost, how its last run ended, and where a branch of it can start
 (`summary.rs`).
 
+## The extensions
+
+The extension layer (`crates/extension`) is how rumbo is given what it does
+not have. An extension is a program that gives the model tools of its own,
+beside rumbo's or in place of one of them, tells it things when a run
+starts, offers the person functions, and is told what the runs do, each
+only when it declares so. The host speaks the Agent Extension Protocol with
+it, which [extension-protocol.md](extension-protocol.md) specifies. rumbo
+stays small because of this boundary: what only some people need is an
+extension, in any language, and costs nothing to the rest.
+
+**Extensions** (`extensions.rs`, `process.rs`, `connection.rs`). The
+extensions of a harness, a process each. A process is started when a run
+first needs it and kept from one run to the next, so what it holds lasts;
+it is started again when it died, when what it is started with changed, or
+when it says that what it declares did. It answers several requests at
+once, and while it answers a call of the model it can talk with the person
+who follows the run and use rumbo's own tools (`host.rs`).
+
+**Offers** (`offers.rs`, `tool.rs`, `picture.rs`). What the extensions give
+one run: their tools, as tools of the loop, and their sections of the
+ambient context. What a model could not be given, a name taken or a
+declaration its API would refuse, is refused here, before the run starts.
+What a call returns is bounded as a tool of rumbo's is, and its images are
+made such that every model API reads them.
+
 ## The agent
 
 The agent layer (`crates/agent`) is the harness: the layers put together.
@@ -179,7 +206,8 @@ is told without asking, and the summary of a conversation that got long.
 **Harness** (`harness.rs`). What the host does for its front end. A run
 starts from what the session's entries add up to, with what it was asked
 added to them, or with the note that it goes on; the loop works on that with
-the provider and the tools; and the run's ending is left in the session. It
+the provider, the tools, and what the extensions give it; and the run's
+ending is left in the session. It
 answers what the session holds, what was asked in its directory, and what
 the provider offers. A harness is given what the user chose
 (`configuration.rs`), with the providers there are as things that answer and
@@ -203,15 +231,16 @@ the model is asked to summarize the conversation, through the same request
 as any other, and the summary takes its place, as an entry of the session.
 A person can ask for it, too.
 
-**Functions** (`functions.rs`, `providers.rs`). What a person can ask of the
+**Functions** (`functions.rs`, `providers.rs`, `extensions.rs`). What a person can ask of the
 harness itself, whatever the provider: how the session stands, to give it a
 title or make a branch of it, and to change its provider, its model, and its
 options. What is chosen is the session's, which keeps it, and applies to the
 runs that start after it: a run in progress ends with what it started with,
 also when its provider is not the session's any more. What is set for every
-session, the settings of rumbo itself and those of each provider, is shown
-and changed here, too. Only a provider knows its settings, so it is started
-to say them, and a change is tried on it before it is kept.
+session, the settings of rumbo itself and those of each provider and each
+extension, is shown and changed here, too. Only a provider knows its
+settings, so it is started to say them, and a change is tried on it, or on
+the extension, before it is kept.
 
 **Processes** (`processes.rs`). What the harness and the programs it
 started use of the machine, for a front end that shows several sessions to
@@ -251,8 +280,8 @@ included, as it was. What comes out is read again before it is kept: if it
 does not say exactly what was meant, the file is left alone and the person
 is told.
 
-**Programs and plugins** (`programs.rs`, `plugins.rs`). A provider and a
-front end are programs rumbo starts, found by name: the one the user
+**Programs and plugins** (`programs.rs`, `plugins.rs`). A provider, a front
+end, and an extension are programs rumbo starts, found by name: the one the user
 registered with its command, or the one a plugin brings, with what the user
 chose for it over what it comes with. A plugin is a directory whose manifest
 says the programs it brings; it can bring skills, too.
@@ -287,7 +316,7 @@ every system the same way.
 
 ## The framing of the protocols
 
-Both protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
+The three protocols are JSON-RPC 2.0 messages, one to a line. That framing is a
 crate of its own (`crates/jsonrpc`), which knows no layer, and what the
 messages say is each protocol's own.
 
@@ -325,8 +354,8 @@ not have, so there the harness says that it cannot tell
 ## Rules the design depends on
 
 **A layer knows only the layers under it.** The core knows no other layer,
-the providers know only the core, and the front ends and the sessions each
-know those two and not each other; the agent knows them all, and the
+the providers know only the core, and the front ends, the sessions, and the
+extensions each know those two and not each other; the agent knows them all, and the
 program is on top. What a layer above needs from the loop it gets through
 the traits the core defines, and what it needs the loop to know it puts in
 the conversation.
@@ -375,6 +404,14 @@ processes it started.
 speaks the protocol on its stdin and stdout, and stops it; it does not know
 which model API is behind it. A provider that stops answering is stopped,
 and nothing the host starts outlives the host.
+
+**An extension adds, and never in silence.** It reaches the model only
+through its tools and its sections, which it declares when it starts; it
+takes the place of a tool of rumbo's only where the person said so, and what
+it is told of a run changes nothing in it. A run whose extensions do not all
+start does not start either: one with some of its tools missing would not be
+the one the person asked for. The tools of the extensions are declared after
+rumbo's own, in an order that does not change.
 
 **History is append-only.** Entries are never edited or deleted. What
 changes what the model is sent, a new system prompt or a summary that

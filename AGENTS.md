@@ -10,6 +10,8 @@ hold the design and the rules a change must not break:
 - [docs/protocol.md](docs/protocol.md): the Agent Provider Protocol.
 - [docs/frontend-protocol.md](docs/frontend-protocol.md): the Agent Frontend
   Protocol.
+- [docs/extension-protocol.md](docs/extension-protocol.md): the Agent
+  Extension Protocol.
 
 ## Commands
 

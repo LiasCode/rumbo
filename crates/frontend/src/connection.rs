@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rumbo_core::{CancellationToken, Said};
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
@@ -117,7 +117,10 @@ impl Connection {
 
         tokio::spawn(write(writer, written));
 
-        let outbox = Outbox { lines };
+        let outbox = Outbox {
+            lines,
+            follower: Arc::default(),
+        };
         let reader: Box<dyn AsyncRead + Send + Unpin> = Box::new(reader);
 
         let mut connection = Self {
@@ -154,6 +157,14 @@ impl Connection {
         Handle {
             shared: self.shared.clone(),
         }
+    }
+
+    /// Tells `follower` what happens, too, from now on: every event the
+    /// front end is told, and how each run starts and ends, which the front
+    /// end knows without being told. It is told as things happen, so it
+    /// must not wait for anything. There is one at most.
+    pub fn follow(&self, follower: impl Fn(&wire::Event<'_>) + Send + Sync + 'static) {
+        let _ = self.shared.outbox.follower.set(Box::new(follower));
     }
 
     /// Does what the front end asks, with `host`, until the front end
@@ -325,9 +336,16 @@ impl Shared {
             return;
         }
 
-        let run = Arc::new(Run::new(self.outbox.clone(), self.questions.clone(), id));
+        let asked = Said {
+            text: params.objective.clone(),
+            files: params.files.clone(),
+            ..Said::default()
+        };
 
-        let work = match host.start(params, run.clone()) {
+        let run = Run::new(self.outbox.clone(), self.questions.clone(), id, asked);
+        let run = Arc::new(run);
+
+        let work = match host.clone().start(params, run.clone()) {
             Ok(work) => work,
             Err(error) => {
                 self.refuse(message.id, jsonrpc::INVALID_PARAMS, &error);
@@ -359,6 +377,15 @@ impl Shared {
                 error,
                 session: finished.session,
             };
+
+            shared.outbox.tell(&wire::Event {
+                kind: wire::EVENT_ENDED,
+                run: Some(id),
+                session: result.session.as_deref(),
+                status: Some(status),
+                text: result.error.as_deref(),
+                ..wire::Event::default()
+            });
 
             run.deafen();
             *shared.running() = None;
@@ -606,7 +633,11 @@ fn told(history: &wire::History) -> wire::HistoryResult<'_> {
 #[derive(Clone)]
 pub(crate) struct Outbox {
     lines: mpsc::UnboundedSender<Out>,
+    /// Who else is told what happens.
+    follower: Arc<OnceLock<Follower>>,
 }
+
+type Follower = Box<dyn Fn(&wire::Event<'_>) + Send + Sync>;
 
 enum Out {
     Line(String),
@@ -623,8 +654,17 @@ impl Outbox {
         self.line(jsonrpc::failure(id, code, message));
     }
 
+    /// Tells an event to the front end, and to who else follows.
     pub fn event(&self, event: &wire::Event<'_>) {
+        self.tell(event);
         self.line(jsonrpc::notification(wire::EVENT, event));
+    }
+
+    /// Tells who else follows what the front end knows by itself.
+    pub fn tell(&self, event: &wire::Event<'_>) {
+        if let Some(follower) = self.follower.get() {
+            follower(event);
+        }
     }
 
     pub fn line(&self, line: serde_json::Result<String>) {

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rumbo-core.workspace = true
+rumbo-extension.workspace = true
 rumbo-frontend.workspace = true
 rumbo-provider.workspace = true
 rumbo-session.workspace = true

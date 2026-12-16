@@ -36,17 +36,25 @@ const PROVIDER_SET: &str = "provider-set";
 const PROVIDER_VALUES: &str = "provider-values";
 const PROVIDER_ADD: &str = "provider-add";
 const PROVIDER_RM: &str = "provider-rm";
+const EXTENSIONS: &str = "extensions";
+const EXTENSION_SHOW: &str = "extension-show";
+const EXTENSION_SET: &str = "extension-set";
+const EXTENSION_VALUES: &str = "extension-values";
+const EXTENSION_ADD: &str = "extension-add";
+pub(crate) const EXTENSION_RM: &str = "extension-rm";
 
-/// What a function acts on: rumbo itself, the session, or the providers.
+/// What a function acts on: rumbo itself, the session, the providers, or the
+/// extensions.
 const SYSTEM: &str = "system";
 const SESSION: &str = "session";
 const PROVIDER: &str = "provider";
+const EXTENSION: &str = "extension";
 
 /// How much of a message of the person's a list of them shows.
 const LINE_CHARS: usize = 160;
 
-/// Whether the function `name` asks a provider, a model, or the system,
-/// which can take long.
+/// Whether the function `name` asks a provider, an extension, a model, or
+/// the system, which can take long.
 pub(crate) fn slow(name: &str) -> bool {
     matches!(
         name,
@@ -59,6 +67,9 @@ pub(crate) fn slow(name: &str) -> bool {
             | PROVIDER_SET
             | PROVIDER_VALUES
             | PROVIDER_ADD
+            | EXTENSION_SHOW
+            | EXTENSION_SET
+            | EXTENSION_ADD
     )
 }
 
@@ -80,6 +91,11 @@ pub(crate) fn offered() -> Vec<Function> {
         optional: true,
         description: "without it, the session's".to_string(),
         ..provider()
+    };
+
+    let extension = || Choice {
+        values: EXTENSIONS.to_string(),
+        ..text("extension", "")
     };
 
     let change = |values: &str| Choice {
@@ -269,6 +285,77 @@ pub(crate) fn offered() -> Vec<Function> {
                 "Remove a provider you registered, or what you set for one a plugin brings",
             )
         },
+        function(
+            EXTENSIONS,
+            EXTENSION,
+            "List the extensions there are, which give the model more tools: those plugins bring \
+             and those registered",
+        ),
+        Function {
+            params: vec![extension()],
+            ..function(
+                EXTENSION_SHOW,
+                EXTENSION,
+                "Start the extensions and show what one gives the model and you, and what its \
+                 tools add to every request",
+            )
+        },
+        Function {
+            params: vec![extension(), change(EXTENSION_VALUES)],
+            ..function(
+                EXTENSION_SET,
+                EXTENSION,
+                "Set a field of an extension's configuration, or the tools of rumbo's it \
+                 replaces, which it is started to check",
+            )
+        },
+        Function {
+            params: vec![extension()],
+            lists: true,
+            ..function(
+                EXTENSION_VALUES,
+                EXTENSION,
+                "List the changes extension-set takes",
+            )
+        },
+        Function {
+            params: vec![
+                text("name", ""),
+                Choice {
+                    optional: true,
+                    ..text("config", "its configuration, as a JSON object")
+                },
+                Choice {
+                    optional: true,
+                    ..text(
+                        "replaces",
+                        "the tools of rumbo's it takes the place of, separated by commas",
+                    )
+                },
+                text(
+                    "command",
+                    "the program and its arguments, separated by spaces",
+                ),
+            ],
+            ..function(
+                EXTENSION_ADD,
+                EXTENSION,
+                "Register an extension: a name and the command that starts it, which is started \
+                 to see that it works",
+            )
+        },
+        Function {
+            params: vec![extension()],
+            confirm: "This removes the extension's registration and its configuration. The \
+                      program itself is not touched, and an extension a plugin brings stays, as \
+                      the plugin has it."
+                .to_string(),
+            ..function(
+                EXTENSION_RM,
+                EXTENSION,
+                "Remove an extension you registered, or what you set for one a plugin brings",
+            )
+        },
     ]
 }
 
@@ -410,6 +497,31 @@ impl Harness {
                 .into(),
 
             PROVIDER_RM => self.provider_remove(given.needed("provider"))?.into(),
+            EXTENSIONS => self.list_extensions()?,
+            EXTENSION_SHOW => self.extension_show(given.needed("extension")).await?.into(),
+
+            EXTENSION_SET => self
+                .extension_set(given.needed("extension"), given.needed("change"))
+                .await?
+                .into(),
+
+            EXTENSION_VALUES => self.extension_values(given.needed("extension"))?,
+
+            EXTENSION_ADD => self
+                .extension_add(
+                    given.needed("name"),
+                    given.needed("command"),
+                    given.get("config"),
+                    given.needed("replaces"),
+                )
+                .await?
+                .into(),
+
+            EXTENSION_RM => self
+                .configuration
+                .remove_extension(given.needed("extension"))?
+                .into(),
+
             _ => return Err(unknown()),
         };
 

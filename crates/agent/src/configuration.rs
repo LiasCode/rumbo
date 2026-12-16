@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rumbo_extension::Program;
 use rumbo_provider::{Diagnostics, Listing};
 use serde_json::Value;
 
@@ -14,8 +15,9 @@ pub const CONFIG_FILE: &str = "config.yaml";
 /// Why nothing changes where nothing is kept.
 const NOTHING_KEPT: &str = "nothing is kept of what is chosen here";
 
-/// What the user chose, whatever session uses it: the providers there are,
-/// with what is set for each, and the settings of rumbo itself. It is asked
+/// What the user chose, whatever session uses it: the providers and the
+/// extensions there are, with what is set for each, and the settings of
+/// rumbo itself. It is asked
 /// each time, so a change applies to what starts after it. Why something
 /// cannot be done is said in words for the person.
 ///
@@ -48,6 +50,33 @@ pub trait Configuration: Send + Sync {
     /// Takes out what the user chose for the provider `name`, and says what
     /// that leaves.
     fn remove(&self, _name: &str) -> Result<String, String> {
+        Err(NOTHING_KEPT.to_string())
+    }
+
+    /// The names of the extensions, each with what tells a person which one
+    /// it is, in the order they are shown.
+    fn extensions(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+
+    /// What is set for the extension `name`. With a change, it is as it
+    /// would be with it, to see that it works before the change is kept.
+    fn extension(
+        &self,
+        name: &str,
+        _change: Option<&ExtensionChange>,
+    ) -> Result<ExtensionSet, String> {
+        Err(format!("there is no extension {name}"))
+    }
+
+    /// Keeps a change of what is set for the extension `name`.
+    fn keep_extension(&self, _name: &str, _change: &ExtensionChange) -> Result<(), String> {
+        Err(NOTHING_KEPT.to_string())
+    }
+
+    /// Takes out what the user chose for the extension `name`, and says what
+    /// that leaves.
+    fn remove_extension(&self, _name: &str) -> Result<String, String> {
         Err(NOTHING_KEPT.to_string())
     }
 
@@ -107,6 +136,41 @@ pub enum Change {
     Register(Vec<String>),
     /// Sets the model a new session starts with, or takes it out.
     Model(Option<String>),
+    /// Sets a field of its configuration, or takes it out.
+    Field(String, Option<Value>),
+}
+
+/// What is set for an extension.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtensionSet {
+    /// The extension as it is started.
+    pub program: Program,
+    /// How it is started, in words.
+    pub started: String,
+    /// The fields of the configuration the user set, as an object. The
+    /// others are as the extension comes.
+    pub own: Option<Value>,
+    /// The tools of rumbo's the user has it take the place of, when they
+    /// said any. Otherwise they are those it comes with.
+    pub own_replaces: Vec<String>,
+    /// What brings the extension, in words, when the user did not register
+    /// it.
+    pub origin: Option<String>,
+}
+
+/// A change of what is set for an extension.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtensionChange {
+    /// Registers it.
+    Register {
+        command: Vec<String>,
+        /// Its configuration, as an object, when it has any.
+        config: Option<Value>,
+        replaces: Vec<String>,
+    },
+    /// Sets the tools of rumbo's it takes the place of, where none gives
+    /// rumbo's back.
+    Replaces(Vec<String>),
     /// Sets a field of its configuration, or takes it out.
     Field(String, Option<Value>),
 }

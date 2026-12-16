@@ -154,7 +154,12 @@ impl Harness {
             ),
 
             (_, "") if field(set.own.as_ref(), setting).is_none() => {
-                return Err(nothing_to_give_back(name, setting, &set));
+                return Err(nothing_to_give_back(
+                    name,
+                    setting,
+                    set.config.as_ref(),
+                    set.origin.as_deref(),
+                ));
             }
 
             (_, "") => (
@@ -385,17 +390,23 @@ fn undescribed(offers: &Description, objects: &[Option<&Value>]) -> Vec<String> 
 }
 
 /// The value of a field of an object that may not be there.
-fn field<'a>(object: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+pub(crate) fn field<'a>(object: Option<&'a Value>, name: &str) -> Option<&'a Value> {
     object?.get(name)
 }
 
-/// Why a setting that is not in the file cannot be given back.
-fn nothing_to_give_back(provider: &str, name: &str, set: &Set) -> String {
+/// Why a setting of a program that is not in the file cannot be given back,
+/// where `config` is what the program is started with.
+pub(crate) fn nothing_to_give_back(
+    program: &str,
+    name: &str,
+    config: Option<&Value>,
+    origin: Option<&str>,
+) -> String {
     let mut said = format!(
-        "{name} is not set for {provider} in {CONFIG_FILE}, so there is nothing to give back"
+        "{name} is not set for {program} in {CONFIG_FILE}, so there is nothing to give back"
     );
 
-    if let (Some(value), Some(origin)) = (field(set.config.as_ref(), name), &set.origin) {
+    if let (Some(value), Some(origin)) = (field(config, name), origin) {
         said.push_str(&format!(
             "; {} is how the {origin} brings it, and setting it changes that",
             shown(value)

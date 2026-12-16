@@ -30,8 +30,9 @@ message, such as listing its models or signing in. It describes its
 functions, and the host passes a call and its answer on without reading
 them.
 
-**Dialog.** How a function of a provider talks with the person while it
-works: what it says, and what it asks. A tool can do the same.
+**Dialog.** How a function of a provider or of an extension talks with the
+person while it works: what it says, and what it asks. A tool can do the
+same.
 
 **Pool.** The processes of one provider, started as the requests that run
 at once need them.
@@ -57,7 +58,7 @@ is sent again after a pause, a few times.
 request cost, and the requests that are sent again.
 
 **Diagnostic.** A line for the person that no model wrote: what a provider
-writes to its stderr, or a notice of the loop. A front end is told it as a
+or an extension writes to its stderr, or a notice of the loop. A front end is told it as a
 log.
 
 **Session.** One conversation and the record of the runs that made it,
@@ -86,8 +87,8 @@ person asks. The session keeps it as an entry, and all that was before it.
 the ones before it had left there, so the same tokens were paid for again.
 
 **Ambient context.** What the model is told without asking: where it
-works, the person's instructions, and the skills there are. Each of these
-is a section, sent when it changed.
+works, the person's instructions, the skills there are, and what the
+extensions add. Each of these is a section, sent when it changed.
 
 **Instructions.** What a person always wants done their way, written in an
 `AGENTS.md`, or else a `CLAUDE.md`: one of their own, in rumbo's directory,
@@ -113,8 +114,20 @@ session, the tools, and the providers. It shows nothing itself.
 **Harness.** rumbo itself: the loop at work in a session, with a provider,
 for a front end. It is what the host of a front end is.
 
-**Program.** A provider or a front end, as something rumbo starts: a
-command, and the configuration it is started with. It is one the user
+**Extension.** A program that gives the model tools besides rumbo's own,
+tells it things when a run starts, or gives the person functions. The host
+starts it as a process and speaks the Agent Extension Protocol with it.
+
+**Function of an extension.** Something a person can ask of an extension,
+which the model is not told of. A front end offers it as a command named
+after the extension.
+
+**Replace.** To have a tool of an extension take the place of the tool of
+rumbo's of the same name. The person says so; an extension cannot by
+itself. It can still call the one it replaced.
+
+**Program.** A provider, a front end, or an extension, as something rumbo
+starts: a command, and the configuration it is started with. It is one the user
 registered, or one a plugin brings.
 
 **Configuration.** The values chosen for a program, which it is given when

@@ -1,0 +1,27 @@
+[package]
+name = "rumbo-extension"
+description = "How rumbo is given more tools: the host side of the Agent Extension Protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-jsonrpc.workspace = true
+rumbo-procgroup.workspace = true
+rumbo-provider.workspace = true
+
+async-trait.workspace = true
+base64.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -23,6 +23,8 @@ pub struct Program {
     pub model: String,
     /// Its configuration, as an object, when it has one.
     pub config: Option<Value>,
+    /// For an extension, the tools of rumbo's it takes the place of.
+    pub replaces: Vec<String>,
     /// The plugin that brings it, unless the user registered it.
     pub plugin: Option<String>,
 }
@@ -34,6 +36,7 @@ pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String
 
     match kind {
         Kind::Provider => names.extend(config.providers.keys().cloned()),
+        Kind::Extension => names.extend(config.extensions.keys().cloned()),
 
         Kind::Frontend => {
             names.extend(config.frontends.keys().cloned());
@@ -49,6 +52,7 @@ pub fn names(config: &Config, home: &Home, kind: Kind) -> Result<BTreeSet<String
 pub fn program(config: &Config, home: &Home, kind: Kind, name: &str) -> Result<Program, Error> {
     match kind {
         Kind::Provider => provider(config, home, name),
+        Kind::Extension => extension(config, home, name),
 
         Kind::Frontend => Ok(match frontend(config, home, name)? {
             Frontend::Program(program) => program,
@@ -65,6 +69,7 @@ pub fn own<'a>(config: &'a Config, kind: Kind, name: &str) -> Option<&'a Map<Str
     match kind {
         Kind::Provider => config.providers.get(name)?.as_ref()?.config.as_ref(),
         Kind::Frontend => config.frontends.get(name)?.as_ref()?.config.as_ref(),
+        Kind::Extension => config.extensions.get(name)?.as_ref()?.config.as_ref(),
     }
 }
 
@@ -95,6 +100,30 @@ pub fn provider(config: &Config, home: &Home, name: &str) -> Result<Program, Err
         .unwrap_or_default();
 
     Ok(program)
+}
+
+pub fn extension(config: &Config, home: &Home, name: &str) -> Result<Program, Error> {
+    let chosen = config.extensions.get(name).map(|chosen| match chosen {
+        Some(chosen) => (chosen.command.clone(), chosen.config.clone()),
+        None => (None, None),
+    });
+
+    let mut program = started(config, home, Kind::Extension, name, chosen)?;
+
+    // What the user has it replace goes over what a plugin does.
+    if let Some(replaces) = replaced(config, name) {
+        program.replaces = replaces.to_vec();
+    }
+
+    Ok(program)
+}
+
+/// The tools of rumbo's the user has the extension `name` take the place
+/// of, when they said any.
+pub fn replaced<'a>(config: &'a Config, name: &str) -> Option<&'a [String]> {
+    let replaces = config.extensions.get(name)?.as_ref()?.replaces.as_deref()?;
+
+    (!replaces.is_empty()).then_some(replaces)
 }
 
 /// The front end called `name`. The one rumbo comes with is there without
@@ -149,6 +178,7 @@ fn started(
     let (called, section) = match kind {
         Kind::Provider => ("provider", "providers"),
         Kind::Frontend => ("front end", "frontends"),
+        Kind::Extension => ("extension", "extensions"),
     };
 
     let registered = chosen.is_some();
@@ -184,6 +214,7 @@ fn started(
     Ok(Program {
         command: resolved(brought.command)?,
         config: Some(Value::Object(fields)).filter(|fields| fields != &Value::Object(Map::new())),
+        replaces: brought.replaces.unwrap_or_default(),
         plugin: Some(plugin),
         ..Program::default()
     })

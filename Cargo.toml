@@ -16,6 +16,7 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 rumbo-agent = { path = "crates/agent" }
 rumbo-core = { path = "crates/core" }
+rumbo-extension = { path = "crates/extension" }
 rumbo-files = { path = "crates/files" }
 rumbo-frontend = { path = "crates/frontend" }
 rumbo-jsonrpc = { path = "crates/jsonrpc" }
@@ -25,8 +26,10 @@ rumbo-provider = { path = "crates/provider" }
 rumbo-session = { path = "crates/session" }
 
 async-trait = "0.1.92"
+base64 = "0.23.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 command-fds = { version = "0.3.4", features = ["tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 interprocess = "2.4.11"
 memchr = "2.8.4"
 nix = { version = "0.32.0", features = ["signal"] }

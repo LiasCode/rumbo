@@ -50,7 +50,7 @@ impl Host for Example {
     /// A run is the loop of the core with the run as the one it reports to
     /// and hears from, and a model that reports to it what each request
     /// cost.
-    fn start(&self, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
+    fn start(self: Arc<Self>, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
         if params.resume {
             return Err("this host keeps no session, so it has no run to continue".to_string());
         }
@@ -107,6 +107,7 @@ impl Host for Example {
             .map_err(|error| error.to_string())?;
 
         Ok(Described {
+            extensions: Vec::new(),
             provider: "example".to_string(),
             model: self.model.clone(),
             options: None,

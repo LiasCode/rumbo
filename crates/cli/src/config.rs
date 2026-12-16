@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 
 use serde::Deserialize;
-use serde::de::{Deserializer, IgnoredAny, Visitor};
+use serde::de::{Deserializer, Visitor};
 use serde_json::{Map, Value};
 
 use crate::error::Error;
@@ -25,14 +25,8 @@ pub struct Config {
     pub providers: BTreeMap<String, Option<Provider>>,
     #[serde(default, deserialize_with = "or_default")]
     pub frontends: BTreeMap<String, Option<Frontend>>,
-    /// Extensions are not started yet, so what is chosen for them is not
-    /// read.
-    #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    extensions: IgnoredAny,
+    #[serde(default, deserialize_with = "or_default")]
+    pub extensions: BTreeMap<String, Option<Extension>>,
     #[serde(default, deserialize_with = "or_default")]
     pub plugins: BTreeMap<String, Option<Plugin>>,
 }
@@ -77,20 +71,25 @@ pub struct Frontend {
     pub config: Option<Map<String, Value>>,
 }
 
-/// What the file keeps of a plugin: where it comes from.
+/// What is chosen for an extension.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Extension {
+    pub command: Option<Vec<String>>,
+    /// The tools of rumbo's it takes the place of.
+    pub replaces: Option<Vec<String>>,
+    pub config: Option<Map<String, Value>>,
+}
+
+/// What the file keeps of a plugin: where it comes from, and what the user
+/// agreed to when they added it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
     /// The directory it was added from, or the address of its repository.
     pub source: Option<String>,
-    /// The tools its extensions take the place of, which is not read while
-    /// extensions are not started.
-    #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    replaces: IgnoredAny,
+    /// The tools of rumbo's its extensions can take the place of.
+    pub replaces: Option<Vec<String>>,
 }
 
 impl Config {

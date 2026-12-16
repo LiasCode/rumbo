@@ -8,8 +8,9 @@ A minimal agent harness, extensible by design.
 > loop and the tools the model acts with; the providers, which are how the
 > loop reaches a model; the protocol that connects a front end, which is
 > how a person reaches the loop; the sessions, which are how a conversation
-> is kept; the agent, which puts them together and is the harness; and the
-> `rumbo` program, which starts it with what you chose. The program does
+> is kept; the extensions, which give it more tools; the agent, which puts
+> them together and is the harness; and the `rumbo` program, which starts it
+> with what you chose. The program does
 > less than the one written in Go, which is in the `main` branch: see
 > [what is not there yet](#what-is-not-there-yet).
 
@@ -20,9 +21,10 @@ what a task needs comes from the task and your instructions.
 
 [docs/architecture.md](docs/architecture.md) says how it is put together,
 [docs/glossary.md](docs/glossary.md) what its terms mean,
-[docs/protocol.md](docs/protocol.md) how to write a provider, and
+[docs/protocol.md](docs/protocol.md) how to write a provider,
 [docs/frontend-protocol.md](docs/frontend-protocol.md) how to write a front
-end.
+end, and [docs/extension-protocol.md](docs/extension-protocol.md) how to
+write an extension.
 
 ## Use it
 
@@ -77,6 +79,17 @@ in rumbo's directory and in the one you work in, and of your
 [skills](https://agentskills.io), in `skills` in rumbo's directory, in
 `.agents/skills` in the one you work in, and in the plugins you added.
 
+An extension gives the model more tools than rumbo's own, tells it things
+when a run starts, and gives you commands. It is any program that speaks the
+Agent Extension Protocol, as [examples/extension.py](examples/extension.py)
+does, registered with its command:
+
+```yaml
+extensions:
+  notes:
+    command: [python3, /path/to/rumbo/examples/extension.py]
+```
+
 rumbo gives the model your rights: it reads, writes, and runs commands as
 you, without asking and without a sandbox.
 
@@ -88,7 +101,7 @@ you, without asking and without a sandbox.
 - The commands that show and change what is chosen: `config`, `system`,
   `provider`, `frontend`, `plugin`, `log`, `request`, and the rest. The file
   is edited by hand, or from a front end.
-- Extensions, and the `computer` tool.
+- The `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:
 `cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example

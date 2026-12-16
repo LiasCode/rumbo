@@ -552,7 +552,13 @@ async fn the_first_run_makes_the_session_and_the_next_harness_continues_it() {
             "provider-set",
             "provider-values",
             "provider-add",
-            "provider-rm"
+            "provider-rm",
+            "extensions",
+            "extension-show",
+            "extension-set",
+            "extension-values",
+            "extension-add",
+            "extension-rm"
         ]
     );
     assert!(front.hello.get("session").is_none());
@@ -1820,7 +1826,7 @@ async fn the_functions_of_the_provider_are_called_and_talk_with_the_person() {
 
     assert_eq!(
         answer["error"]["message"],
-        "there is no extension notes: this rumbo does not start extensions yet"
+        "the extension notes is no longer registered, so its tools are gone"
     );
 
     front.close().await;

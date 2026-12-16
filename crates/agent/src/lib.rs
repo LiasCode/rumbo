@@ -11,6 +11,7 @@
 mod ambient;
 mod compaction;
 mod configuration;
+mod extensions;
 mod followers;
 mod functions;
 mod harness;
@@ -22,7 +23,11 @@ mod source;
 mod table;
 mod told;
 
-pub use configuration::{CONFIG_FILE, Change, CompactAt, Configuration, Limits, Row, Section, Set};
+pub use configuration::{
+    CONFIG_FILE, Change, CompactAt, Configuration, ExtensionChange, ExtensionSet, Limits, Row,
+    Section, Set,
+};
 pub use harness::{Error, Settings, serve};
+pub use rumbo_extension::Program;
 pub use source::Source;
 pub use table::table;

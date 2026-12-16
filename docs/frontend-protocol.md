@@ -16,13 +16,10 @@ The host's side of it is the `rumbo-frontend` crate
 ([crates/frontend](../crates/frontend)); the host is the harness, the
 `rumbo-agent` crate ([crates/agent](../crates/agent)), and `rumbo` is the
 program that starts it ([crates/cli](../crates/cli)). They do all that this
-document says of the host but for the **extensions**, which this rumbo does
-not start yet: `describe` names none, an `invoke` of one is an error, no
-process or `log` event is of one, and the functions of the `extension`
-group are not among the [functions of the host](#functions-of-the-host).
-`system-set` refuses `computer`, the setting of a tool that is not there
-yet, and `config` says so of it. And what is chosen for a front end is set
-in `config.yaml`, since there is no `rumbo frontend set` yet.
+document says of the host but for two things: `system-set` refuses
+`computer`, the setting of a tool that is not there yet, and `config` says
+so of it; and what is chosen for a front end is set in `config.yaml`, since
+there is no `rumbo frontend set` yet.
 
 ## Transport
 

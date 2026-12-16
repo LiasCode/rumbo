@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
-use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT, Tool};
+use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT};
+use rumbo_extension::{Extensions, Offers, Own};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
-    Invocation, Owner, ProcessRole, ProcessUse, Run, RunParams, SOURCE_PROVIDER, State, Work,
+    Invocation, Owner, ProcessRole, ProcessUse, Run, RunParams, SOURCE_EXTENSION, SOURCE_PROVIDER,
+    State, Work,
 };
 use rumbo_provider::{Diagnostics, Dialog, ProviderError, ProviderModel, RETRY_WAITS};
 use rumbo_session::{Ending, New, Recorder, Session, SessionError, Stamp, Store, System, history};
@@ -19,9 +21,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::ambient::{self, Places};
 use crate::compaction::Summarizer;
-use crate::configuration::Configuration;
+use crate::configuration::{CONFIG_FILE, Configuration};
 use crate::followers::Followers;
-use crate::functions::{self, words};
+use crate::functions::{self, EXTENSION_RM, words};
 use crate::options::{configured, over};
 use crate::processes::{self, Started};
 use crate::source::Source;
@@ -169,8 +171,29 @@ where
 
     let diagnostics: Diagnostics = Arc::new(move |line: &str| person.log(SOURCE_PROVIDER, line));
 
-    let tools = Tools::new();
-    let offered = tools.all();
+    let tools = Arc::new(Tools::new());
+    let person = handle.clone();
+    let clipping = tools.clone();
+
+    let extensions = Extensions::new(
+        Arc::new(move |name: &str, line: &str| {
+            person.log(SOURCE_EXTENSION, &format!("{name}: {line}"));
+        }),
+        move |text: &str| clipping.clip(text),
+    );
+
+    // An extension that asks is told what the front end is told, but for
+    // what the extensions themselves print: one that printed what it heard
+    // would be told without end.
+    let listening = Arc::downgrade(&extensions);
+
+    connection.follow(move |event| {
+        if event.source() != Some(SOURCE_EXTENSION)
+            && let Some(extensions) = listening.upgrade()
+        {
+            extensions.tell(event.kind(), event);
+        }
+    });
 
     let harness = Arc::new(Harness {
         handle,
@@ -184,12 +207,8 @@ where
         }),
         busy: Arc::default(),
         setting: tokio::sync::Mutex::default(),
-        system: System {
-            text: SYSTEM_PROMPT.to_string(),
-            tools: offered.iter().map(|tool| tool.def()).collect(),
-        },
-        tools: offered,
-        shared: tools,
+        tools,
+        extensions,
         frontend_pid: settings.frontend_pid,
         dir,
         user: settings.user,
@@ -205,7 +224,8 @@ where
         source.close().await;
     }
 
-    harness.shared.close();
+    harness.extensions.close().await;
+    harness.tools.close();
 
     Ok(served?)
 }
@@ -220,15 +240,15 @@ pub(crate) struct Harness {
     now: Mutex<Now>,
     /// What works in the session, which is one thing at a time.
     busy: Arc<Mutex<Option<Busy>>>,
-    /// Held while what is set for a provider changes: it is tried first,
-    /// which takes a while, and two changes at once would each be tried
-    /// without the other.
+    /// Held while what is set for a provider or an extension changes: it is
+    /// tried first, which takes a while, and two changes at once would each
+    /// be tried without the other.
     pub setting: tokio::sync::Mutex<()>,
-    /// What the model is sent besides the conversation.
-    system: System,
-    tools: Vec<Arc<dyn Tool>>,
-    /// What the tools share, such as the processes the model left running.
-    shared: Tools,
+    /// Rumbo's own tools, with what they share, such as the processes the
+    /// model left running.
+    tools: Arc<Tools>,
+    /// The extensions that give the runs more.
+    pub extensions: Arc<Extensions>,
     frontend_pid: Option<u32>,
     pub dir: PathBuf,
     user: Option<PathBuf>,
@@ -360,6 +380,14 @@ impl Harness {
         })
     }
 
+    /// What every run has of rumbo's own, whatever the extensions give it.
+    pub fn own(&self) -> Own {
+        Own {
+            tools: self.tools.all(),
+            sections: ambient::names(),
+        }
+    }
+
     /// The provider called `name`, or the session's, with its name. The
     /// same one answers until the session uses another.
     pub fn source(&self, name: Option<&str>) -> Result<(String, Arc<dyn Source>), String> {
@@ -405,7 +433,7 @@ impl Harness {
 
 #[async_trait]
 impl Host for Harness {
-    fn start(&self, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
+    fn start(self: Arc<Self>, params: RunParams, run: Arc<Run>) -> Result<Work, String> {
         let (chosen, session) = {
             let now = self.now();
 
@@ -454,19 +482,52 @@ impl Host for Harness {
 
         let config = self.configuration.provider(&chosen.provider)?.config;
         let places = self.places()?;
+        let programs = self.programs()?;
         let (_, provider) = self.source(Some(&chosen.provider))?;
-        let session = self.session_for(&params).map_err(words)?;
 
         // Another provider that was only asked what it offers is done.
         self.now().prune();
 
-        let tools = self.tools.clone();
-        let system = self.system.clone();
-        let dir = self.dir.clone();
-
         Ok(Box::pin(async move {
             let _working = working;
+
+            // A run without all the tools the person gave it is none, so
+            // nothing of it is kept.
+            let failed = |why: String| {
+                let session = self.now().session.clone();
+
+                Finished {
+                    session: session.map(|session| session.info().id),
+                    result: Err(why),
+                }
+            };
+
+            let starting = tokio::select! {
+                started = self.extensions.start(programs, self.own()) => started,
+                _ = run.cancel().cancelled() => return failed("cancelled".to_string()),
+            };
+
+            let offers: Offers = match starting {
+                Ok(offers) => offers,
+                Err(error) => {
+                    return failed(format!(
+                        "{error}; take it out with {EXTENSION_RM}, or from {CONFIG_FILE}"
+                    ));
+                }
+            };
+
+            let session = match self.session_for(&params) {
+                Ok(session) => session,
+                Err(error) => return failed(error.to_string()),
+            };
+
             let id = session.info().id;
+            let tools = offers.tools(&id);
+
+            let system = System {
+                text: SYSTEM_PROMPT.to_string(),
+                tools: tools.iter().map(|tool| tool.def()).collect(),
+            };
 
             // From here on what the run tells names its session, which is
             // how a front end learns the id of a new one.
@@ -474,8 +535,14 @@ impl Host for Harness {
 
             let teller = run.teller(&id);
 
+            let theirs = offers.sections(&self.dir, &id, run.cancel()).await;
+
             let begun = session.state().and_then(|state| {
-                let changed = ambient::changes(ambient::sections(&places), &state.sections);
+                let mut now = ambient::sections(&places);
+
+                now.extend(ambient::brought(theirs, &state.sections));
+
+                let changed = ambient::changes(now, &state.sections);
 
                 if !changed.is_empty() {
                     let names = changed.iter().map(|section| section.name.clone()).collect();
@@ -544,7 +611,7 @@ impl Host for Harness {
                 }),
                 tools,
                 system: system.text,
-                dir,
+                dir: self.dir.clone(),
                 observer: followers.clone(),
                 inbox: Some(run.clone()),
                 asker: Some(run.clone()),
@@ -582,6 +649,7 @@ impl Host for Harness {
             model: chosen.model,
             options: over(set.as_ref(), chosen.options.as_ref()),
             offers,
+            extensions: self.extension_functions().await,
         })
     }
 
@@ -595,9 +663,11 @@ impl Host for Harness {
         dialog: Arc<dyn Dialog>,
     ) -> Result<Box<RawValue>, String> {
         if let Owner::Extension(name) = call.owner {
-            return Err(format!(
-                "there is no extension {name}: this rumbo does not start extensions yet"
-            ));
+            return self
+                .extensions
+                .invoke(&name, &call.name, call.params.as_deref(), dialog)
+                .await
+                .map_err(words);
         }
 
         let (_, source) = self.source(None)?;
@@ -611,7 +681,7 @@ impl Host for Harness {
     async fn processes(&self) -> Result<Vec<ProcessUse>, String> {
         let mut started = HashMap::new();
 
-        for group in self.shared.background() {
+        for group in self.tools.background() {
             started.insert(group, Started::of(ProcessRole::Background));
         }
 
@@ -624,6 +694,15 @@ impl Host for Harness {
 
                 started.insert(pid, provider);
             }
+        }
+
+        for (name, pid) in self.extensions.pids() {
+            let extension = Started {
+                role: ProcessRole::Extension,
+                name: Some(name),
+            };
+
+            started.insert(pid, extension);
         }
 
         if let Some(pid) = self.frontend_pid {

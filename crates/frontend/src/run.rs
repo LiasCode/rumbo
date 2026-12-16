@@ -22,6 +22,8 @@ pub struct Run {
     questions: Arc<Questions>,
     /// The id of the run's request, which is how the front end names it.
     id: i64,
+    /// What the front end asked the run for.
+    asked: Said,
     cancel: CancellationToken,
     state: Mutex<State>,
 }
@@ -47,11 +49,12 @@ struct Held {
 }
 
 impl Run {
-    pub(crate) fn new(outbox: Outbox, questions: Arc<Questions>, id: i64) -> Self {
+    pub(crate) fn new(outbox: Outbox, questions: Arc<Questions>, id: i64, asked: Said) -> Self {
         Self {
             outbox,
             questions,
             id,
+            asked,
             cancel: CancellationToken::new(),
             state: Mutex::new(State {
                 session: None,
@@ -75,8 +78,18 @@ impl Run {
 
     /// Names the session the run works in, for the events from then on. A
     /// run that starts a session learns it only once the session is made.
+    /// The run starts then, for who follows it besides the front end.
     pub fn attach(&self, session: &str) {
         self.state().session = Some(session.to_string());
+
+        self.outbox.tell(&wire::Event {
+            kind: wire::EVENT_OBJECTIVE,
+            run: Some(self.id),
+            session: Some(session),
+            text: Some(&self.asked.text),
+            files: &self.asked.files,
+            ..wire::Event::default()
+        });
     }
 
     /// Tells what the host does on its own for the run, in `session`.

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rumbo_extension::Told;
 use rumbo_session::Section;
 
 use crate::skills;
@@ -40,6 +41,17 @@ impl Places {
     }
 }
 
+/// The names of the sections, which no extension can have for its own.
+const ENVIRONMENT: &str = "environment";
+const INSTRUCTIONS: &str = "instructions";
+const SKILLS: &str = "skills";
+
+pub(crate) fn names() -> Vec<String> {
+    [ENVIRONMENT, INSTRUCTIONS, SKILLS]
+        .map(str::to_string)
+        .to_vec()
+}
+
 /// The sections of the ambient context, as they are now. An empty one does
 /// not apply.
 pub(crate) fn sections(places: &Places) -> Vec<Section> {
@@ -49,10 +61,29 @@ pub(crate) fn sections(places: &Places) -> Vec<Section> {
     };
 
     vec![
-        section("environment", environment(&places.dir)),
-        section("instructions", instructions(places)),
-        section("skills", skills::find(&places.skills()).told()),
+        section(ENVIRONMENT, environment(&places.dir)),
+        section(INSTRUCTIONS, instructions(places)),
+        section(SKILLS, skills::find(&places.skills()).told()),
     ]
+}
+
+/// The sections the extensions said. One that could not be said stays as
+/// the model knows it, so that a passing failure does not take it away.
+pub(crate) fn brought(told: Vec<Told>, known: &[Section]) -> Vec<Section> {
+    told.into_iter()
+        .map(|told| {
+            let last = || {
+                let known = known.iter().find(|known| known.name == told.name);
+
+                known.map_or_else(String::new, |known| known.text.clone())
+            };
+
+            Section {
+                text: told.text.unwrap_or_else(last),
+                name: told.name,
+            }
+        })
+        .collect()
 }
 
 /// The sections of `now` that are not as `known`, the ones the model was
@@ -167,6 +198,31 @@ mod tests {
             [section("instructions", ""), section("notes", "")]
         );
         assert_eq!(changes(now(), &[]), [section("environment", "here")]);
+    }
+
+    #[test]
+    fn a_section_an_extension_could_not_say_stays_as_it_was() {
+        let told = |name: &str, text: Option<&str>| Told {
+            name: name.to_string(),
+            text: text.map(str::to_string),
+        };
+
+        let known = [section("notes", "old"), section("board", "gone by now")];
+
+        let now = brought(
+            vec![
+                told("notes", None),
+                told("board", Some("")),
+                told("tasks", None),
+                told("mail", Some("one")),
+            ],
+            &known,
+        );
+
+        assert_eq!(
+            changes(now, &known),
+            [section("board", ""), section("mail", "one")]
+        );
     }
 
     #[test]

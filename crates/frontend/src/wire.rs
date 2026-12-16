@@ -25,9 +25,10 @@ pub(crate) const PROCESSES: &str = "processes";
 pub(crate) const ASK: &str = "ask";
 
 /// Whose line a `log` event is: something the host did on its own, or the
-/// provider's own output.
+/// own output of the provider or of an extension.
 pub const SOURCE_HOST: &str = "host";
 pub const SOURCE_PROVIDER: &str = "provider";
+pub const SOURCE_EXTENSION: &str = "extension";
 
 /// Whose function an `invoke` calls. The provider's is the default.
 pub(crate) const TARGET_PROVIDER: &str = "provider";
@@ -165,7 +166,7 @@ pub struct ProcessUse {
     /// The process that started it.
     pub parent: u32,
     pub role: ProcessRole,
-    /// Which provider it is of, when it is of one.
+    /// Which provider or extension it is of, when it is of one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The name of its program, without its arguments.
@@ -184,6 +185,7 @@ pub enum ProcessRole {
     /// The front end, when the host started it.
     Frontend,
     Provider,
+    Extension,
     /// What the model left running.
     Background,
     /// Anything else the host started, such as the command a tool runs.
@@ -196,6 +198,7 @@ impl fmt::Display for ProcessRole {
             Self::Host => "host",
             Self::Frontend => "frontend",
             Self::Provider => "provider",
+            Self::Extension => "extension",
             Self::Background => "background",
             Self::Command => "command",
         })
@@ -240,6 +243,17 @@ pub struct Described {
     pub options: Option<Value>,
     /// What the provider said can be chosen and asked of it, unchanged.
     pub offers: Description,
+    /// The extensions that have functions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<ExtensionOffer>,
+}
+
+/// The functions an extension said a person can call, unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ExtensionOffer {
+    /// The name of the extension, which a call of one of them says.
+    pub name: String,
+    pub functions: Vec<Function>,
 }
 
 /// The answer of a function of the host.
@@ -284,50 +298,65 @@ pub struct State {
 
 /// Something that happened in a run. `kind` says which of the other fields
 /// it has.
+///
+/// Outside this layer it is something to pass on as it is written, to who
+/// follows what happens besides the front end.
 #[derive(Default, Serialize)]
-pub(crate) struct Event<'a> {
+pub struct Event<'a> {
     #[serde(rename = "type")]
-    pub kind: &'static str,
+    pub(crate) kind: &'static str,
     /// The id of the request of the run it belongs to. What belongs to no
     /// run, such as a provider's diagnostics, has none.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub run: Option<i64>,
+    pub(crate) run: Option<i64>,
     /// The id of the request that called the function that says it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub invoke: Option<i64>,
+    pub(crate) invoke: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<&'a str>,
+    pub(crate) session: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<&'a str>,
+    pub(crate) text: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<&'a str>,
+    pub(crate) name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub args: Option<Box<RawValue>>,
+    pub(crate) args: Option<Box<RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<&'a str>,
+    pub(crate) result: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub failed: bool,
+    pub(crate) failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<&'static str>,
+    pub(crate) source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Usage>,
+    pub(crate) usage: Option<Usage>,
     /// How many tokens the conversation takes now.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<u64>,
+    pub(crate) context: Option<u64>,
     /// How many the model holds, when the provider said.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub window: Option<u64>,
+    pub(crate) window: Option<u64>,
     /// The names of the ambient sections sent to the model.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sections: Option<&'a [String]>,
+    pub(crate) sections: Option<&'a [String]>,
     /// The paths of the files a person gave with what they said.
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    pub files: &'a [String],
+    pub(crate) files: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<Status>,
+    pub(crate) status: Option<Status>,
     /// How long a run took, in milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub took: Option<u64>,
+    pub(crate) took: Option<u64>,
+}
+
+impl Event<'_> {
+    /// What kind of event it is, by the name the protocol has for it.
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// Whose line it is, for a diagnostic.
+    pub fn source(&self) -> Option<&'static str> {
+        self.source
+    }
 }
 
 /// The arguments of a call as the model wrote them. What is not JSON, as

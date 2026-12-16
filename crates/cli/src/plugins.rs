@@ -50,11 +50,7 @@ struct Manifest {
     #[serde(default)]
     frontends: Option<BTreeMap<String, Brought>>,
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    extensions: IgnoredAny,
+    extensions: Option<BTreeMap<String, Brought>>,
 }
 
 /// A program of a plugin: the command that starts it, and the
@@ -65,12 +61,10 @@ pub struct Brought {
     pub command: Vec<String>,
     #[serde(default)]
     pub config: Option<Map<String, Value>>,
+    /// For an extension, the tools of rumbo's it asks to take the place of.
+    /// Only those the user agreed to count.
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "the key is accepted, and what it holds is not read yet"
-    )]
-    replaces: IgnoredAny,
+    pub replaces: Option<Vec<String>>,
 }
 
 /// The kinds of programs a plugin brings that rumbo starts.
@@ -78,11 +72,13 @@ pub struct Brought {
 pub enum Kind {
     Provider,
     Frontend,
+    Extension,
 }
 
 /// The program of a kind called `name` that a plugin brings, after the name
-/// of the plugin, with its command as it is run where the plugin is. The plugins are looked at in
-/// the order of their names.
+/// of the plugin, with its command as it is run where the plugin is, and the
+/// tools of rumbo's it replaces among those the user agreed to. The plugins
+/// are looked at in the order of their names.
 pub fn brought(
     config: &Config,
     home: &Home,
@@ -151,9 +147,30 @@ fn programs(
     let programs = match kind {
         Kind::Provider => manifest.providers,
         Kind::Frontend => manifest.frontends,
+        Kind::Extension => manifest.extensions,
     };
 
-    Ok((dir, programs.unwrap_or_default()))
+    let mut programs = programs.unwrap_or_default();
+
+    let agreed = added
+        .and_then(|added| added.replaces.as_deref())
+        .unwrap_or_default();
+
+    for (program, brought) in &mut programs {
+        if let Some(replaces) = &mut brought.replaces {
+            if kind != Kind::Extension {
+                return Err(Error::said(format!(
+                    "the plugin {name}, in {}: {program} has replaces, which only an extension \
+                     has",
+                    dir.display()
+                )));
+            }
+
+            replaces.retain(|tool| agreed.contains(tool));
+        }
+    }
+
+    Ok((dir, programs))
 }
 
 /// Where a plugin is: the directory it was added from, or the copy of its
