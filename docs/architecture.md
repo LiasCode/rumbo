@@ -305,7 +305,8 @@ the same directories.
 What differs between Linux, macOS, and Windows is kept in three places, each
 with a file per system, so the rest of the code is the same on all of them:
 how a program is started in a group of its own and that group stopped
-(`crates/procgroup`), which every layer that starts programs uses; the shell
+(`crates/procgroup`), which every layer that starts programs uses, and
+which starts those that are spoken to over their stdin and stdout; the shell
 the shell tool runs, bash on Unix and PowerShell on Windows
 (`crates/core/src/tools/os`); and how a front end the host starts is given
 its ends of the protocol, as the file descriptors 3 and 4 on Unix and as two

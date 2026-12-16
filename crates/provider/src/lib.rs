@@ -16,6 +16,7 @@ mod wire;
 
 pub use model::{Listener, ProviderModel, RETRY_WAITS, Report};
 pub use pool::Pool;
-pub use process::{Diagnostics, Process};
+pub use process::Process;
 pub use provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
+pub use rumbo_procgroup::Diagnostics;
 pub use wire::{Choice, Description, Function, Listing, Usage, VERSION, WireMessage};

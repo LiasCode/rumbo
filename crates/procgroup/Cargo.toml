@@ -9,5 +9,8 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+tokio = { workspace = true, features = ["io-util", "process", "rt"] }
+
 [target."cfg(unix)".dependencies]
 nix.workspace = true

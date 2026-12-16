@@ -2,10 +2,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use rumbo_core::OnText;
+use rumbo_procgroup::Diagnostics;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::process::{Diagnostics, Process};
+use crate::process::Process;
 use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
 use crate::wire::{Description, Listing};
 
@@ -36,7 +37,7 @@ impl State {
     /// Leaves out a process that is let go: the system can give its id to
     /// another.
     fn forget(&mut self, process: &Process) {
-        self.pids.retain(|pid| Some(*pid) != process.pid());
+        self.pids.retain(|pid| *pid != process.pid());
     }
 }
 
@@ -139,7 +140,7 @@ impl Pool {
         {
             let mut state = self.state();
 
-            state.pids.extend(process.pid());
+            state.pids.push(process.pid());
 
             state.said.get_or_insert_with(|| Said {
                 description: process.description().clone(),

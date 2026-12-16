@@ -142,7 +142,7 @@ async fn a_process_answers_over_its_stdin_and_stdout() {
 
     assert_eq!(ask(&process).await, Ok("Hello.".to_string()));
 
-    let pid = process.pid().unwrap();
+    let pid = process.pid();
 
     // Closing asks the provider to shut down, and returns once it is gone.
     process.close().await;

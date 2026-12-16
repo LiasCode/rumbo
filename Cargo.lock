@@ -539,6 +539,7 @@ name = "rumbo-procgroup"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "tokio",
 ]
 
 [[package]]

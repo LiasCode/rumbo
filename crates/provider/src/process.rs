@@ -1,28 +1,22 @@
-use std::process::Stdio;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use rumbo_core::OnText;
+use rumbo_procgroup::{Diagnostics, Piped, kill, piped};
 use serde_json::Value;
 use serde_json::value::RawValue;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use crate::connection::{Connection, Ending, GRACE};
 use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
 use crate::wire::{self, Description, Listing, WireBlock, WireMessage};
 
-/// Is told what a provider writes to its stderr, a line at a time: its
-/// diagnostics, which are for the person.
-pub type Diagnostics = Arc<dyn Fn(&str) + Send + Sync>;
-
 /// A provider process, spoken to over its stdin and stdout. It answers one
 /// request at a time; a [`crate::Pool`] keeps as many as the requests that
 /// run at once need.
 pub struct Process {
     connection: Connection,
-    pid: Option<u32>,
+    pid: u32,
     /// Ends when the process has gone.
     ended: JoinHandle<()>,
 }
@@ -41,40 +35,19 @@ impl Process {
             ));
         };
 
-        let mut starting = Command::new(program);
-
-        starting
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // A provider never outlives the host, however the host ends.
-            .kill_on_drop(true);
-
-        // Its own group keeps the terminal's Ctrl-C away from the provider:
-        // the host cancels it through the protocol instead.
-        rumbo_procgroup::own(starting.as_std_mut());
-
-        let mut child = starting.spawn().map_err(|error| {
+        let Piped {
+            mut child,
+            pid,
+            stdin,
+            stdout,
+        } = piped(program, args, diagnostics).map_err(|error| {
             ProviderError::Failed(format!("start provider {program:?}: {error}"))
         })?;
-
-        let pid = child.id();
-
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(ProviderError::Failed(format!(
-                "start provider {program:?}: it has no stdin, stdout, or stderr"
-            )));
-        };
-
-        tokio::spawn(relay(stderr, diagnostics));
 
         let (connection, served) = match Connection::open(stdout, stdin, config).await {
             Ok(opened) => opened,
             Err(error) => {
-                stop(pid);
+                kill(pid);
 
                 return Err(error);
             }
@@ -86,7 +59,7 @@ impl Process {
             let leaving = matches!(served.await, Ok(Ending::Shutdown));
 
             if !leaving || tokio::time::timeout(GRACE, child.wait()).await.is_err() {
-                stop(pid);
+                kill(pid);
             }
 
             let _ = child.wait().await;
@@ -152,7 +125,7 @@ impl Process {
     }
 
     /// The system's id of the process.
-    pub fn pid(&self) -> Option<u32> {
+    pub fn pid(&self) -> u32 {
         self.pid
     }
 
@@ -202,28 +175,5 @@ impl Provider for Process {
             usage: completed.usage,
             context_window: completed.context_window,
         })
-    }
-}
-
-/// Stops the process and what it started.
-fn stop(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        rumbo_procgroup::kill(pid);
-    }
-}
-
-/// Passes on what the provider writes to its stderr, a line at a time.
-async fn relay(stderr: impl AsyncRead + Unpin, diagnostics: Diagnostics) {
-    let mut stderr = BufReader::new(stderr);
-    let mut line = Vec::new();
-
-    // A line is read as bytes: one that is not UTF-8 is still told.
-    while let Ok(count) = stderr.read_until(b'\n', &mut line).await {
-        if count == 0 {
-            break;
-        }
-
-        diagnostics(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
-        line.clear();
     }
 }
