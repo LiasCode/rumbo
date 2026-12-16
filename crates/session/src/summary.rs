@@ -49,39 +49,45 @@ pub fn summarize(entries: &[Entry]) -> Summary {
     let mut summary = Summary::default();
 
     for entry in entries {
+        summary.add(entry);
+    }
+
+    summary
+}
+
+impl Summary {
+    pub(crate) fn add(&mut self, entry: &Entry) {
         let usage = match &entry.record {
             Record::Assistant(assistant) => assistant.usage,
             Record::Compaction(compaction) => compaction.usage,
 
             // After an ending, the harness speaks only to resume the run.
             Record::User(_) | Record::Harness(_) => {
-                summary.state = RunState::Interrupted;
+                self.state = RunState::Interrupted;
 
-                continue;
+                return;
             }
 
             Record::Note(note) => {
-                summary.state = match note.kind {
+                self.state = match note.kind {
                     NoteKind::Done => RunState::Done,
                     NoteKind::Failed => RunState::Failed,
                     NoteKind::Cancelled => RunState::Cancelled,
-                    NoteKind::Retry | NoteKind::Other => summary.state,
+                    NoteKind::Retry | NoteKind::Other => self.state,
                 };
 
-                continue;
+                return;
             }
 
-            _ => continue,
+            _ => return,
         };
 
-        summary.requests += 1;
-        summary.spent.input += usage.input;
-        summary.spent.output += usage.output;
-        summary.spent.cache_read += usage.cache_read;
-        summary.spent.cache_write += usage.cache_write;
+        self.requests += 1;
+        self.spent.input += usage.input;
+        self.spent.output += usage.output;
+        self.spent.cache_read += usage.cache_read;
+        self.spent.cache_write += usage.cache_write;
     }
-
-    summary
 }
 
 /// A place a branch of a session can start before: something a person asked

@@ -42,7 +42,7 @@ pub(crate) enum Ending {
 /// dropped is still cancelled as the protocol says, and its answer read,
 /// with nobody waiting for it.
 pub(crate) struct Connection {
-    calls: mpsc::UnboundedSender<Call>,
+    calls: mpsc::Sender<Call>,
     hello: Hello,
     over: Arc<AtomicBool>,
 }
@@ -98,7 +98,7 @@ impl Connection {
             .await
             .map_err(|error| ProviderError::Failed(format!("initialize provider: {error}")))?;
 
-        let (calls, waiting) = mpsc::unbounded_channel();
+        let (calls, waiting) = mpsc::channel(1);
         let over = Arc::new(AtomicBool::new(false));
         let served = tokio::spawn(link.serve(waiting, over.clone()));
 
@@ -128,6 +128,9 @@ impl Connection {
         P: Serialize,
         T: DeserializeOwned,
     {
+        // The link serves one call at a time. Reserve the next slot before
+        // copying a potentially large conversation into the queue.
+        let slot = self.calls.reserve().await.map_err(|_| gone())?;
         let params = serde_json::value::to_raw_value(params)
             .map_err(|error| ProviderError::Failed(error.to_string()))?;
 
@@ -144,9 +147,7 @@ impl Connection {
         // go on or end meanwhile. The questions left then are taken back.
         let mut asking = JoinSet::new();
 
-        if self.calls.send(call).is_err() {
-            return Err(gone());
-        }
+        slot.send(call);
 
         loop {
             match answers.recv().await {
@@ -246,11 +247,7 @@ where
 
     /// Answers the calls one at a time until nobody is left to make them or
     /// the provider is gone.
-    async fn serve(
-        mut self,
-        mut calls: mpsc::UnboundedReceiver<Call>,
-        over: Arc<AtomicBool>,
-    ) -> Ending {
+    async fn serve(mut self, mut calls: mpsc::Receiver<Call>, over: Arc<AtomicBool>) -> Ending {
         let ending = loop {
             tokio::select! {
                 call = calls.recv() => {
@@ -259,6 +256,10 @@ where
 
                         break Ending::Shutdown;
                     };
+
+                    if call.replies.is_closed() {
+                        continue;
+                    }
 
                     if self.answer(call).await.is_break() {
                         break Ending::Lost;
@@ -677,6 +678,27 @@ mod tests {
 
             assert_eq!(asking.await.unwrap().0, Err(kind));
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_call_never_sends_it_to_the_provider() {
+        let (connection, _served, mut peer) = open().await;
+        let first = asking(&connection);
+        assert_eq!(peer.read().await["id"], 2);
+
+        let queued = asking(&connection);
+        tokio::task::yield_now().await;
+        assert_eq!(connection.calls.capacity(), 0);
+
+        let next = asking(&connection);
+        queued.abort();
+        assert!(queued.await.unwrap_err().is_cancelled());
+
+        peer.send(json!({"id": 2, "result": "first"})).await;
+        assert_eq!(first.await.unwrap().0.unwrap(), "first");
+        assert_eq!(peer.read().await["id"], 3);
+        peer.send(json!({"id": 3, "result": "next"})).await;
+        assert_eq!(next.await.unwrap().0.unwrap(), "next");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -12,6 +12,7 @@ use crate::clock;
 use crate::entry::{Entry, Record};
 use crate::os::{self, Held};
 use crate::session::Session;
+use crate::summary::Summary;
 
 pub(crate) const SESSION_FILE: &str = "session.json";
 pub(crate) const ENTRIES_FILE: &str = "entries.jsonl";
@@ -140,14 +141,13 @@ impl Store {
         let dir = self.dir(from)?;
         let source = self.session(from)?;
         let path = dir.join(ENTRIES_FILE);
-        let raw = whole_lines(&path)?;
-        let entries = decode_entries(&path, &raw)?;
-
-        // The lines are copied as they are, so what this rumbo does not
-        // know of an entry is kept.
-        let taken = entries.iter().filter(|entry| entry.seq <= up_to).count();
-
-        let copied: String = raw.split_inclusive('\n').take(taken).collect();
+        // Keep the original lines, including fields this version does not know.
+        let mut copied = String::new();
+        scan_entries(&path, |entry, line| {
+            if entry.seq <= up_to {
+                copied.push_str(line);
+            }
+        })?;
 
         let created = clock::now();
 
@@ -280,7 +280,31 @@ impl Store {
     /// The entries of a session as its file has them, one to a line, oldest
     /// first.
     pub fn log(&self, id: &str) -> Result<String, SessionError> {
-        whole_lines(&self.dir(id)?.join(ENTRIES_FILE))
+        let mut log = String::new();
+        scan_lines(&self.dir(id)?.join(ENTRIES_FILE), |_, line| {
+            log.push_str(line);
+            Ok(())
+        })?;
+
+        Ok(log)
+    }
+
+    /// Writes complete log lines as they are read, returning the number of bytes written.
+    pub fn write_log(&self, id: &str, mut output: impl Write) -> Result<u64, SessionError> {
+        scan_lines(&self.dir(id)?.join(ENTRIES_FILE), |_, line| {
+            output.write_all(line.as_bytes())?;
+            Ok(())
+        })
+    }
+
+    /// Adds up a session without keeping its history in memory.
+    pub fn summary(&self, id: &str) -> Result<Summary, SessionError> {
+        let mut summary = Summary::default();
+        scan_entries(&self.dir(id)?.join(ENTRIES_FILE), |entry, _| {
+            summary.add(&entry);
+        })?;
+
+        Ok(summary)
     }
 
     /// Whether a process holds the session, this one included.
@@ -495,42 +519,60 @@ fn new_id() -> String {
 /// they take. A last line without its end is one a process died writing:
 /// it is no entry, and is left out of both.
 pub(crate) fn read_entries(path: &Path) -> Result<(Vec<Entry>, u64), SessionError> {
-    let raw = whole_lines(path)?;
-    let entries = decode_entries(path, &raw)?;
+    let mut entries = Vec::new();
+    let whole = scan_entries(path, |entry, _| entries.push(entry))?;
 
-    Ok((entries, raw.len() as u64))
+    Ok((entries, whole))
 }
 
-fn decode_entries(path: &Path, raw: &str) -> Result<Vec<Entry>, SessionError> {
-    let mut entries = Vec::new();
-
-    for (number, line) in raw.split_terminator('\n').enumerate() {
+fn scan_entries(path: &Path, mut visit: impl FnMut(Entry, &str)) -> Result<u64, SessionError> {
+    scan_lines(path, |number, line| {
         let entry = Entry::decode(line).map_err(|why| SessionError::Unreadable {
             path: path.to_path_buf(),
-            why: format!("line {}: {why}", number + 1),
+            why: format!("line {number}: {why}"),
         })?;
 
-        entries.push(entry);
-    }
-
-    Ok(entries)
+        visit(entry, line);
+        Ok(())
+    })
 }
 
-/// The lines of a file that were written to their end. What comes after the
-/// last of them is of a process that died as it wrote, or is writing now.
-fn whole_lines(path: &Path) -> Result<String, SessionError> {
-    let mut raw = match fs::read(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+/// Visits complete lines, including their newline. Limit the read to the
+/// initial length so it never chases a run that is still appending entries.
+fn scan_lines(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str) -> Result<(), SessionError>,
+) -> Result<u64, SessionError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.into()),
     };
 
-    // A partial write can end inside a UTF-8 character.
-    let end = raw.iter().rposition(|&byte| byte == b'\n');
-    raw.truncate(end.map_or(0, |index| index + 1));
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file.take(length));
+    let mut bytes = Vec::new();
+    let mut whole = 0;
+    let mut number = 0;
 
-    String::from_utf8(raw).map_err(|error| SessionError::Unreadable {
-        path: path.to_path_buf(),
-        why: error.utf8_error().to_string(),
-    })
+    loop {
+        bytes.clear();
+        reader.read_until(b'\n', &mut bytes)?;
+
+        // A partial write can end inside a UTF-8 character.
+        if !bytes.ends_with(b"\n") {
+            break;
+        }
+
+        number += 1;
+        let line = std::str::from_utf8(&bytes).map_err(|error| SessionError::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("line {number}: {error}"),
+        })?;
+
+        visit(number, line)?;
+        whole += bytes.len() as u64;
+    }
+
+    Ok(whole)
 }

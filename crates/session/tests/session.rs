@@ -856,6 +856,12 @@ fn a_session_written_in_go_is_read() {
     let info = store.session("4cf0261c").unwrap();
     let entries = store.entries("4cf0261c").unwrap();
 
+    assert_eq!(store.summary(&info.id).unwrap(), summarize(&entries));
+    let mut log = Vec::new();
+    let written = store.write_log(&info.id, &mut log).unwrap();
+    assert_eq!(written, WRITTEN_IN_GO.len() as u64);
+    assert_eq!(log, WRITTEN_IN_GO.as_bytes());
+
     assert_eq!(info.title, "what is this");
     assert_eq!(
         (info.parent.as_deref(), info.parent_seq),

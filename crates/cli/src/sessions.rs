@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use rumbo_agent::table;
-use rumbo_session::{Info, Store, Summary, summarize};
+use rumbo_session::{Info, Store, Summary};
 use serde::Serialize;
 
 use crate::error::Error;
@@ -199,7 +199,13 @@ pub fn run(asked: Sessions) -> Result<i32, Error> {
 
         Sessions::Log(id) => {
             store.session(&id)?;
-            output::say(store.log(&id)?.trim_end())?;
+            output::stream(|out| {
+                if store.write_log(&id, &mut *out)? == 0 {
+                    writeln!(out)?;
+                }
+
+                Ok(())
+            })?;
         }
 
         Sessions::Request { id, turn } => {
@@ -250,7 +256,7 @@ fn standing(store: &Store, all: bool) -> Result<Vec<Standing>, Error> {
         .into_iter()
         .map(|info| {
             Ok(Standing {
-                summary: summarize(&store.entries(&info.id)?),
+                summary: store.summary(&info.id)?,
                 in_use: store.in_use(&info.id)?,
                 info,
             })
