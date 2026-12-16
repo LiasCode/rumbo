@@ -4,16 +4,22 @@
 use std::error::Error;
 use std::mem;
 
+use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use rumbo_serve::Failure;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// How much of what a server says of a failure is told, in characters.
 const TOLD: usize = 2000;
 
-pub fn client() -> Result<Client, Failure> {
+/// What sends the requests. `redirects` says what is done when a server
+/// answers that it is somewhere else.
+pub fn client(redirects: Policy) -> Result<Client, Failure> {
     Client::builder()
         .user_agent(concat!("rumbo/", env!("CARGO_PKG_VERSION")))
+        .redirect(redirects)
         .build()
         .map_err(|error| Failure::new(words(&error)))
 }
@@ -23,19 +29,40 @@ pub fn client() -> Result<Client, Failure> {
 /// lowercase.
 pub type Overflows = fn(StatusCode, &str) -> bool;
 
-/// A request that has no answer to read.
-pub struct Refused {
-    /// What the server answered, when it did.
-    pub status: Option<StatusCode>,
-    pub failure: Failure,
+/// Why a request has no answer to read.
+pub enum Refused {
+    /// It got none, or not all of it.
+    Lost(Failure),
+    /// The server did not take it, and says why.
+    Said(StatusCode, String),
+}
+
+impl Refused {
+    /// What it means to the host, for a server of the APIs that say it with
+    /// the status.
+    pub fn failure(self, overflows: Overflows) -> Failure {
+        match self {
+            Self::Lost(failure) => failure,
+
+            Self::Said(status, said) if is_temporary(status) => {
+                Failure::transient(refusal(status, &said))
+            }
+
+            Self::Said(status, said) if overflows(status, &said.to_lowercase()) => {
+                Failure::overflow(refusal(status, &said))
+            }
+
+            Self::Said(status, said) => Failure::new(refusal(status, &said)),
+        }
+    }
 }
 
 /// Sends a request, and returns the answer of a server that took it.
-pub async fn send(request: RequestBuilder, overflows: Overflows) -> Result<Response, Refused> {
-    let response = request.send().await.map_err(|error| Refused {
-        status: None,
-        failure: lost(&error),
-    })?;
+pub async fn send(request: RequestBuilder) -> Result<Response, Refused> {
+    let response = request
+        .send()
+        .await
+        .map_err(|error| Refused::Lost(lost(&error)))?;
 
     let status = response.status();
 
@@ -44,24 +71,27 @@ pub async fn send(request: RequestBuilder, overflows: Overflows) -> Result<Respo
     }
 
     // What cannot be read of it is not worth more than the status is.
-    let said = response.text().await.unwrap_or_default();
+    Err(Refused::Said(
+        status,
+        response.text().await.unwrap_or_default(),
+    ))
+}
 
-    let failure = if is_temporary(status) {
-        Failure::transient(refusal(status, &said))
-    } else if overflows(status, &said.to_lowercase()) {
-        Failure::overflow(refusal(status, &said))
-    } else {
-        Failure::new(refusal(status, &said))
-    };
+/// A request, as it is sent.
+pub fn written<T: Serialize>(request: &T) -> Result<Vec<u8>, Failure> {
+    serde_json::to_vec(request).map_err(|error| Failure::new(error.to_string()))
+}
 
-    Err(Refused {
-        status: Some(status),
-        failure,
-    })
+/// Reads an answer that is JSON, whole.
+pub async fn read<T: DeserializeOwned>(response: Response) -> Result<T, Failure> {
+    let said = response.text().await.map_err(|error| lost(&error))?;
+
+    serde_json::from_str(&said)
+        .map_err(|error| Failure::new(format!("the server's answer is not the API's: {error}")))
 }
 
 /// Whether the same request may be answered later.
-fn is_temporary(status: StatusCode) -> bool {
+pub fn is_temporary(status: StatusCode) -> bool {
     status.is_server_error()
         || matches!(
             status,

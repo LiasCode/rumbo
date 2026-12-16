@@ -61,8 +61,8 @@ Each program is named as a plugin is, and has:
 
 A key rumbo does not know, in the manifest or in a program, is refused, so
 that a misspelled one is not ignored. A front end cannot be called `tui` or
-`plain`, nor a provider `anthropic` or `openai`, which are the ones rumbo
-comes with.
+`plain`, nor a provider `anthropic`, `openai`, or `chatgpt`, which are the
+ones rumbo comes with.
 
 **Skills** need nothing in the manifest: each directory in `skills/` that
 has a `SKILL.md` is one, in the [Agent Skills](https://agentskills.io)

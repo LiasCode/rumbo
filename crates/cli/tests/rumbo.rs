@@ -528,6 +528,7 @@ async fn serve_is_the_host_of_the_front_end_that_started_it() {
                 home.path().join("config.yaml").display()
             )},
             {"value": "canned", "description": command.join(" ")},
+            {"value": "chatgpt", "description": "built in"},
             {"value": "local", "description": "/bin/local --fast"},
             {"value": "openai", "description": "built in"},
         ])
@@ -841,7 +842,7 @@ async fn providers_are_added_set_and_removed_from_the_command_line() {
 
     assert_eq!(
         done(&home, &["provider", "list"]).await,
-        "anthropic  built in\nopenai     built in"
+        "anthropic  built in\nchatgpt    built in\nopenai     built in"
     );
 
     let command: Vec<String> =
@@ -1913,6 +1914,16 @@ async fn rumbo_comes_with_providers() {
     assert_eq!(
         refused(&home, &["provider", "rm", "openai"]).await,
         "rumbo: the provider openai comes with rumbo, with nothing of yours to remove"
+    );
+
+    // The one of the ChatGPT plans asks nobody for anything until somebody
+    // signed in.
+    let (code, _, status) = home.said(&["-p", "chatgpt", "-m", "gpt", "hi"]).await;
+
+    assert_eq!(code, Some(1));
+    assert!(
+        status.contains("rumbo is not signed in to ChatGPT; /login signs in"),
+        "{status}"
     );
 }
 

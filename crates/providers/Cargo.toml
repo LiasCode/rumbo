@@ -1,6 +1,6 @@
 [package]
 name = "rumbo-providers"
-description = "The providers rumbo comes with: the Claude API, and the servers that speak OpenAI's"
+description = "The providers rumbo comes with: the Claude API, the servers that speak OpenAI's, and the ChatGPT plans"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,14 +12,20 @@ workspace = true
 [dependencies]
 rumbo-credentials.workspace = true
 rumbo-serve.workspace = true
+rumbo-signin.workspace = true
 
 async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
 memchr.workspace = true
 reqwest.workspace = true
+rsa = { workspace = true, features = ["pkcs1v15"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+sha2 = { workspace = true, features = ["oid"] }
+tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+url = { workspace = true, features = ["serde"] }
 
 # macOS and Windows have a TLS of their own, which needs nothing built to
 # be used. On the others it is rustls, whose cryptography is in C.
@@ -32,5 +38,6 @@ reqwest = { workspace = true, features = ["rustls"] }
 [dev-dependencies]
 rumbo-jsonrpc.workspace = true
 
+getrandom = { workspace = true, features = ["sys_rng"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }

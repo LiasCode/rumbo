@@ -4,6 +4,7 @@
 //! hands the harness (`rumbo-agent`) what it needs.
 
 mod args;
+mod browser;
 mod chosen;
 mod commands;
 mod config;

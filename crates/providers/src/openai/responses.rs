@@ -5,17 +5,17 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use async_trait::async_trait;
+use reqwest::Response;
 use rumbo_serve::wire::{self, Block, Complete, Completed, Image, Message, Role, Stop, Usage};
 use rumbo_serve::{Caller, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::failure;
-use crate::http::Events;
-use crate::server::Server;
+use crate::http::{self, Events};
 
-const PATH: &str = "/responses";
+pub const PATH: &str = "/responses";
 
 /// Asks the server for the reasoning of a model in a form it takes back.
 const ENCRYPTED: &str = "reasoning.encrypted_content";
@@ -23,6 +23,23 @@ const ENCRYPTED: &str = "reasoning.encrypted_content";
 /// The type of the opaque data that holds reasoning. It is not one another
 /// provider keeps, so they skip it.
 const KEPT: &str = "openai.reasoning";
+
+/// A server that speaks this API.
+#[async_trait]
+pub trait Speaker: Sync {
+    /// Whether a request can limit the length of the answer.
+    const TAKES_LIMITS: bool = true;
+
+    /// Sends a request, which is JSON, of the conversation that has this
+    /// name for the server's cache.
+    async fn ask(&self, body: Vec<u8>, conversation: &str) -> Result<Response, Failure>;
+
+    /// What a failure that came in an answer means, by the code and the
+    /// message the server gives it.
+    fn failure(&self, code: &str, message: &str) -> Failure {
+        super::failure(code, message)
+    }
+}
 
 /// What is learned of the models of a server while it is used.
 #[derive(Default)]
@@ -118,20 +135,24 @@ impl From<&Image> for Part<'_> {
 
 impl Responses {
     /// Asks for the answer to a conversation.
-    pub async fn complete(
+    pub async fn complete<S: Speaker>(
         &self,
-        server: &Server,
+        server: &S,
         params: &Complete,
         effort: Option<&str>,
         caller: &Caller,
     ) -> Result<Completed, Failure> {
         let mut request = request(params, effort);
 
+        if !S::TAKES_LIMITS {
+            request.max_output_tokens = None;
+        }
+
         if self.unreasoning().contains(&params.model) {
             request.include = &[];
         }
 
-        let mut response = server.post(PATH, &request).await;
+        let mut response = ask(server, &request).await;
 
         // A model that does not reason refuses a request that asks for its
         // reasoning.
@@ -145,10 +166,10 @@ impl Responses {
             self.unreasoning().insert(params.model.clone());
 
             request.include = &[];
-            response = server.post(PATH, &request).await;
+            response = ask(server, &request).await;
         }
 
-        let ended = read(Events::new(response?), caller).await?;
+        let ended = read(server, Events::new(response?), caller).await?;
 
         Ok(completed(ended, &params.model))
     }
@@ -158,6 +179,12 @@ impl Responses {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+async fn ask<S: Speaker>(server: &S, request: &Request<'_>) -> Result<Response, Failure> {
+    server
+        .ask(http::written(request)?, &request.prompt_cache_key)
+        .await
 }
 
 fn request<'a>(params: &'a Complete, effort: Option<&'a str>) -> Request<'a> {
@@ -338,7 +365,11 @@ struct Cached {
 }
 
 /// Reads an answer to the event that ends it, saying its text as it comes.
-async fn read(mut events: Events, caller: &Caller) -> Result<Ended, Failure> {
+async fn read<S: Speaker>(
+    server: &S,
+    mut events: Events,
+    caller: &Caller,
+) -> Result<Ended, Failure> {
     loop {
         let data = events.next().await?.ok_or_else(|| {
             Failure::transient("the connection was closed before the answer ended")
@@ -360,7 +391,7 @@ async fn read(mut events: Events, caller: &Caller) -> Result<Ended, Failure> {
                 let said = ended.and_then(|ended| ended.error);
 
                 return Err(match said {
-                    Some(said) => failure(
+                    Some(said) => server.failure(
                         &said.code.unwrap_or_default(),
                         &said.message.unwrap_or_default(),
                     ),
@@ -369,7 +400,7 @@ async fn read(mut events: Events, caller: &Caller) -> Result<Ended, Failure> {
             }
 
             ("error", _) => {
-                return Err(failure(
+                return Err(server.failure(
                     &event.code.unwrap_or_default(),
                     &event.message.unwrap_or_default(),
                 ));

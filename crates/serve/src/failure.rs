@@ -39,6 +39,19 @@ impl Failure {
         self.code == TRANSIENT
     }
 
+    /// Whether the request did not fit in the model's context.
+    pub fn is_overflow(&self) -> bool {
+        self.code == OVERFLOW
+    }
+
+    /// The same failure, as one that may not happen again.
+    pub fn passing(self) -> Self {
+        Self {
+            code: TRANSIENT,
+            ..self
+        }
+    }
+
     pub(crate) fn coded(code: i64, message: impl Into<String>) -> Self {
         Self {
             code,

@@ -5,7 +5,7 @@ mod support;
 
 use rumbo_providers::Which;
 use serde_json::{Value, json};
-use support::host::{Host, OVERFLOW, TRANSIENT, said};
+use support::host::{Host, OVERFLOW, TRANSIENT, always, said};
 use support::server::{self, Reply, Sent, Server, answer, events};
 use support::soon;
 
@@ -498,7 +498,7 @@ async fn login_keeps_a_key_that_works() {
     );
 
     // One the API does not take is not kept, and neither is none.
-    host.answer = "bad-key".to_string();
+    host.answer = always("bad-key");
 
     let (_, refused) = host.invoke("login").await.unwrap_err();
 
@@ -507,12 +507,12 @@ async fn login_keeps_a_key_that_works() {
         "{refused}"
     );
 
-    host.answer = " \n".to_string();
+    host.answer = always(" \n");
 
     assert!(host.invoke("login").await.is_err());
     assert!(!home.path().join("credentials").exists());
 
-    host.answer = "  good-key\n".to_string();
+    host.answer = always("  good-key\n");
 
     let told = host.invoke("login").await.unwrap();
 

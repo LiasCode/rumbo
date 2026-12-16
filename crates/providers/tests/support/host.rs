@@ -1,10 +1,11 @@
 //! The host's end of the protocol.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use rumbo_providers::{Place, Which};
+use rumbo_providers::{Addresses, Place, Which};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
@@ -12,6 +13,14 @@ use tokio::io::{
 use tokio::task::JoinHandle;
 
 use super::soon;
+
+/// What the person answers, given what they were told.
+pub type Answer = Box<dyn Fn(&[String]) -> String + Send>;
+
+/// The same answer, whatever they were told.
+pub fn always(text: &'static str) -> Answer {
+    Box::new(move |_| text.to_string())
+}
 
 /// The host of a provider, which answers what the provider asks with
 /// `answer`.
@@ -21,7 +30,7 @@ pub struct Host {
     last: i64,
     /// What the provider said while it answered the last request.
     pub said: Vec<String>,
-    pub answer: String,
+    pub answer: Answer,
     serving: JoinHandle<()>,
 }
 
@@ -43,8 +52,15 @@ impl Host {
         let place = Place {
             credentials: home.join("credentials"),
             environment: Arc::new(move |name| variables.get(name).cloned()),
+            browser: Arc::new(|_| Err(io::ErrorKind::NotFound.into())),
+            chatgpt: Addresses::default(),
         };
 
+        Self::of(which, place)
+    }
+
+    /// Starts a provider in `place`.
+    pub fn of(which: Which, place: Place) -> Self {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (reader, writer) = tokio::io::split(theirs);
 
@@ -61,7 +77,7 @@ impl Host {
             writer,
             last: 0,
             said: Vec::new(),
-            answer: String::new(),
+            answer: always(""),
             serving,
         }
     }
@@ -107,7 +123,7 @@ impl Host {
                 Some("ask") => {
                     assert_eq!(message["params"]["secret"], true, "asked in the open");
 
-                    let answer = json!({"text": self.answer});
+                    let answer = json!({"text": (self.answer)(&self.said)});
                     let asked = message["id"].as_i64().unwrap();
 
                     self.write(rumbo_jsonrpc::result(asked, &answer).unwrap())

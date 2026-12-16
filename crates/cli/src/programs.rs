@@ -327,7 +327,7 @@ fn provided(which: Which) -> Brought {
         // OpenAI's own reasoning models use tools with an effort only
         // there, and it is OpenAI's own API unless another is chosen.
         Which::OpenAi => json!({"api": "responses"}).as_object().cloned(),
-        Which::Anthropic => None,
+        Which::Anthropic | Which::ChatGpt => None,
     };
 
     Brought {

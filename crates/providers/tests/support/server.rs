@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -33,6 +34,10 @@ pub enum Reply {
     Whole(u16, String),
     /// The start of an answer, and then the connection is closed.
     Cut(String),
+    /// That it is at another address.
+    Elsewhere(String),
+    /// A whole answer, after a while.
+    Late(String),
     /// Nothing, until whoever asked goes away.
     Never,
 }
@@ -179,6 +184,8 @@ async fn read(stream: &mut BufReader<TcpStream>) -> Option<Sent> {
 
 /// Answers, and returns whether whoever asked left without the answer.
 async fn respond(stream: &mut BufReader<TcpStream>, reply: Reply) -> bool {
+    let mut more = String::new();
+
     let (status, body, length) = match reply {
         Reply::Whole(status, body) => {
             let length = body.len();
@@ -192,6 +199,20 @@ async fn respond(stream: &mut BufReader<TcpStream>, reply: Reply) -> bool {
             (200, body, length)
         }
 
+        Reply::Elsewhere(address) => {
+            more = format!("location: {address}\r\n");
+
+            (302, String::new(), 0)
+        }
+
+        Reply::Late(body) => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let length = body.len();
+
+            (200, body, length)
+        }
+
         Reply::Never => {
             let mut more = [0];
 
@@ -199,8 +220,9 @@ async fn respond(stream: &mut BufReader<TcpStream>, reply: Reply) -> bool {
         }
     };
 
-    let head =
-        format!("HTTP/1.1 {status} \r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+    let head = format!(
+        "HTTP/1.1 {status} \r\ncontent-length: {length}\r\n{more}connection: close\r\n\r\n"
+    );
 
     let _ = stream.write_all(head.as_bytes()).await;
     let _ = stream.write_all(body.as_bytes()).await;

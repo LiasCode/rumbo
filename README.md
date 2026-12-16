@@ -62,9 +62,9 @@ git diff | rumbo -m <model> > review.txt
 rumbo -c "and fix it"       # in the session of before
 ```
 
-What it starts is what you chose. Two providers come with it: `anthropic`,
-for the Claude API, and `openai`, for OpenAI's and for the many servers that
-speak it:
+What it starts is what you chose. Three providers come with it: `anthropic`,
+for the Claude API; `openai`, for OpenAI's and for the many servers that
+speak it; and `chatgpt`, for your ChatGPT plan:
 
 ```sh
 export ANTHROPIC_API_KEY=...                    # or /login, at a terminal, once it is chosen
@@ -87,6 +87,16 @@ rumbo config                                    # all that is chosen
 A key comes from the environment, or else from what `/login` kept, which is
 in `credentials` in rumbo's directory, readable by you alone. It is never in
 what is chosen, nor in a session.
+
+`chatgpt` takes no key: you sign in with ChatGPT, and its requests use what
+your plan includes. Over ssh, where your browser cannot come back to rumbo
+by itself, you paste the address it ended at:
+
+```sh
+rumbo -p chatgpt                                # and there, /login
+rumbo provider models chatgpt
+rumbo provider set chatgpt model=<model>
+```
 
 `rumbo frontend` and `rumbo extension` do the same for those, and a front
 end can do it, too. What is chosen is kept in `config.yaml`, in rumbo's
@@ -136,8 +146,7 @@ you, without asking and without a sandbox.
 
 ## What is not there yet
 
-- The provider for the ChatGPT plans, and the extension for the MCP
-  servers.
+- The extension for the MCP servers.
 - In its terminal UI, more than one session at a time.
 - The `computer` tool.
 

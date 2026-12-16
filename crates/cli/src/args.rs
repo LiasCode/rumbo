@@ -321,7 +321,7 @@ mod tests {
 
         assert_eq!(
             parsed(&["provide", "other"]).unwrap_err(),
-            "rumbo comes with no provider called \"other\"; it has: anthropic, openai"
+            "rumbo comes with no provider called \"other\"; it has: anthropic, chatgpt, openai"
         );
 
         assert!(parsed(&["provide"]).unwrap_err().starts_with("usage: "));

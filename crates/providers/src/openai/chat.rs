@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::failure;
-use crate::http::Events;
+use crate::http::{self, Events};
 use crate::server::Server;
 
 const PATH: &str = "/chat/completions";
@@ -144,7 +144,7 @@ pub async fn complete(
         },
     };
 
-    let mut events = Events::new(server.post(PATH, &request).await?);
+    let mut events = Events::new(server.post(PATH, http::written(&request)?).await?);
     let mut answer = Answer::default();
 
     while let Some(data) = events.next().await? {

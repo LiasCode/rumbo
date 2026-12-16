@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::Place;
 use crate::config;
-use crate::http::Events;
+use crate::http::{self, Events};
 use crate::server::{self, Kind, Server};
 use answer::Answer;
 
@@ -97,7 +97,7 @@ impl Anthropic {
         let mut path = format!("{MODELS}?limit=1000");
 
         loop {
-            let page: Page = read(self.server.get(&path).await?).await?;
+            let page: Page = http::read(self.server.get(&path).await?).await?;
 
             listed
                 .values
@@ -125,7 +125,7 @@ impl Anthropic {
         let asked = async {
             let response = self.server.get(&format!("{MODELS}/{model}")).await?;
 
-            read::<Model>(response).await
+            http::read::<Model>(response).await
         };
 
         let window = match asked.await {
@@ -149,7 +149,7 @@ impl Provider for Anthropic {
     async fn complete(&self, params: Complete, caller: &Caller) -> Result<Completed, Failure> {
         let effort = config::effort(params.options.as_ref(), &self.effort)?;
         let request = request::of(&params, effort.as_deref());
-        let response = self.server.post(MESSAGES, &request).await?;
+        let response = self.server.post(MESSAGES, http::written(&request)?).await?;
 
         let mut events = Events::new(response);
         let mut answer = Answer::default();
@@ -188,16 +188,6 @@ struct Model {
     #[serde(default)]
     display_name: String,
     max_input_tokens: Option<u64>,
-}
-
-async fn read<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T, Failure> {
-    let said = response
-        .text()
-        .await
-        .map_err(|error| Failure::transient(error.to_string()))?;
-
-    serde_json::from_str(&said)
-        .map_err(|error| Failure::new(format!("the server's answer is not the API's: {error}")))
 }
 
 /// The API has no code of its own for a prompt that does not fit, so its

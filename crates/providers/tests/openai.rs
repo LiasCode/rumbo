@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rumbo_providers::Which;
 use serde_json::{Value, json};
-use support::host::{Host, OVERFLOW, TRANSIENT, said};
+use support::host::{Host, OVERFLOW, TRANSIENT, always, said};
 use support::server::{Reply, Server, answer, events};
 
 const MODEL: &str = "reasoner";
@@ -536,7 +536,7 @@ async fn login_keeps_a_key_for_its_server() {
             .contains("no key in LOCAL_KEY, or stored by login; requests go without one")
     );
 
-    host.answer = "good-key".to_string();
+    host.answer = always("good-key");
     host.invoke("login").await.unwrap();
 
     assert!(ASKED.load(Ordering::Relaxed));

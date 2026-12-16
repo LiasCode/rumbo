@@ -4,6 +4,7 @@
 //! nothing of the host.
 
 mod anthropic;
+mod chatgpt;
 mod config;
 mod http;
 mod openai;
@@ -16,23 +17,30 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use anthropic::Anthropic;
+use chatgpt::ChatGpt;
 use openai::OpenAi;
+use rumbo_signin::Browser;
+
+pub use chatgpt::Addresses;
 
 /// A provider rumbo comes with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     /// The Claude API.
     Anthropic,
+    /// The person's ChatGPT plan.
+    ChatGpt,
     /// OpenAI's API, and the many servers that speak it.
     OpenAi,
 }
 
 impl Which {
-    pub const ALL: [Self; 2] = [Self::Anthropic, Self::OpenAi];
+    pub const ALL: [Self; 3] = [Self::Anthropic, Self::ChatGpt, Self::OpenAi];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
+            Self::ChatGpt => "chatgpt",
             Self::OpenAi => "openai",
         }
     }
@@ -51,6 +59,8 @@ pub struct Place {
     /// The directory the credentials are kept in.
     pub credentials: PathBuf,
     pub environment: Environment,
+    pub browser: Browser,
+    pub chatgpt: Addresses,
 }
 
 impl Place {
@@ -71,6 +81,10 @@ where
     match which {
         Which::Anthropic => {
             rumbo_serve::serve(|config| Anthropic::start(&place, config), reader, writer).await
+        }
+
+        Which::ChatGpt => {
+            rumbo_serve::serve(|config| ChatGpt::start(&place, config), reader, writer).await
         }
 
         Which::OpenAi => {

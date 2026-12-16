@@ -1,12 +1,12 @@
+use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response, StatusCode};
 use rumbo_credentials::Store;
 use rumbo_serve::wire::Function;
 use rumbo_serve::{Caller, Failure};
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::Place;
-use crate::http::{self, Overflows};
+use crate::http::{self, Overflows, Refused};
 
 /// A server that is reached with an API key, or without one when it asks
 /// for none. The key comes from the environment, or else from what `login`
@@ -65,7 +65,7 @@ impl Server {
     /// provider called `name`.
     pub fn new(place: &Place, name: &str, address: &str, kind: Kind) -> Result<Self, Failure> {
         Ok(Self {
-            client: http::client()?,
+            client: http::client(Policy::default())?,
             place: place.clone(),
             store: Store::new(&place.credentials, name),
             kind,
@@ -78,9 +78,8 @@ impl Server {
             .await
     }
 
-    pub async fn post<T: Serialize>(&self, path: &str, body: &T) -> Result<Response, Failure> {
-        let body = serde_json::to_vec(body).map_err(|error| Failure::new(error.to_string()))?;
-
+    /// Sends `body`, which is JSON.
+    pub async fn post(&self, path: &str, body: Vec<u8>) -> Result<Response, Failure> {
         self.send(Method::POST, path, Some(body), self.key()?.as_deref())
             .await
     }
@@ -110,16 +109,21 @@ impl Server {
                 .body(body);
         }
 
-        http::send(request, self.kind.overflows)
-            .await
-            .map_err(|refused| match refused.status {
-                Some(StatusCode::UNAUTHORIZED) if key.is_none() => Failure::new(format!(
-                    "{}; no key was sent: set {}, or store one with login",
-                    refused.failure,
-                    self.variables()
-                )),
-                _ => refused.failure,
-            })
+        http::send(request).await.map_err(|refused| {
+            let keyless =
+                key.is_none() && matches!(refused, Refused::Said(StatusCode::UNAUTHORIZED, _));
+
+            let failure = refused.failure(self.kind.overflows);
+
+            if !keyless {
+                return failure;
+            }
+
+            Failure::new(format!(
+                "{failure}; no key was sent: set {}, or store one with login",
+                self.variables()
+            ))
+        })
     }
 
     /// The variable that has a key in the environment, and the key.
@@ -176,7 +180,8 @@ impl Server {
             .map_err(|failure| failure.of("the key was not stored"))?;
 
         self.store
-            .set_api_key(address, key)
+            .hold()
+            .and_then(|held| held.set_api_key(address, key))
             .map_err(|error| Failure::new(error.to_string()))?;
 
         let mut said = format!(
@@ -198,7 +203,8 @@ impl Server {
 
         let removed = self
             .store
-            .remove_api_key(address)
+            .hold()
+            .and_then(|held| held.remove_api_key(address))
             .map_err(|error| Failure::new(error.to_string()))?;
 
         Ok(if removed {

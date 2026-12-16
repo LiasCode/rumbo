@@ -4,10 +4,10 @@
 //! to use tools with an effort.
 
 mod chat;
-mod responses;
+pub mod responses;
 
 use async_trait::async_trait;
-use reqwest::StatusCode;
+use reqwest::{Response, StatusCode};
 use rumbo_serve::wire::{
     Choice, Complete, Completed, Description, Function, Kind as Type, Listed, Listing,
 };
@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 
 use crate::Place;
 use crate::config;
+use crate::http;
 use crate::server::{self, Kind, Server};
-use responses::Responses;
+use responses::{Responses, Speaker};
 
 const NAME: &str = "openai";
 
@@ -122,16 +123,7 @@ impl OpenAi {
             id: String,
         }
 
-        let said = self
-            .server
-            .get(MODELS)
-            .await?
-            .text()
-            .await
-            .map_err(|error| Failure::transient(error.to_string()))?;
-
-        let models: Models = serde_json::from_str(&said)
-            .map_err(|error| Failure::new(format!("the server's list of models: {error}")))?;
+        let models: Models = http::read(self.server.get(MODELS).await?).await?;
 
         let values = models.data.into_iter().map(|model| Listing {
             value: model.id,
@@ -178,6 +170,13 @@ impl Provider for OpenAi {
     }
 }
 
+#[async_trait]
+impl Speaker for Server {
+    async fn ask(&self, body: Vec<u8>, _conversation: &str) -> Result<Response, Failure> {
+        self.post(responses::PATH, body).await
+    }
+}
+
 /// Servers say that a prompt does not fit in words of their own. These are
 /// the ones of OpenAI and of the common local ones.
 fn overflows(_: StatusCode, said: &str) -> bool {
@@ -192,7 +191,7 @@ fn overflows(_: StatusCode, said: &str) -> bool {
 
 /// A failure that came in an answer that had started, with the code the
 /// API gives it.
-fn failure(code: &str, message: &str) -> Failure {
+pub fn failure(code: &str, message: &str) -> Failure {
     let said = match (code, message) {
         ("", message) => message.to_string(),
         (code, "") => code.to_string(),

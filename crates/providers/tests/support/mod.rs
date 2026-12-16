@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod host;
+pub mod openai;
 pub mod server;
 
 use std::time::Duration;

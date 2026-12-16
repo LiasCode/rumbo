@@ -25,12 +25,17 @@ message. The host starts it as a process and speaks the Agent Provider
 Protocol with it. It is the only part that knows a model API, and the one
 that keeps the credentials for it.
 
-**anthropic, openai.** The providers rumbo comes with: the one of the
-Claude API, and the one of OpenAI's API and of the servers that speak it.
+**anthropic, openai, chatgpt.** The providers rumbo comes with: the one of
+the Claude API, the one of OpenAI's API and of the servers that speak it, and
+the one of the plan a person has with ChatGPT.
 
-**Credential.** What proves to a server who asks, such as a key. It belongs
-to the provider: it comes from the environment, or from what the person gave
-when they signed in, and no other part of rumbo sees it.
+**Credential.** What proves to a server who asks, such as a key or a sign-in.
+It belongs to the provider: it comes from the environment, or from what the
+person gave when they signed in, and no other part of rumbo sees it.
+
+**Sign-in.** What a person gives rumbo by agreeing in their browser, instead
+of a key, to use an account of theirs. It expires, and is renewed while the
+server lets it.
 
 **Function of a provider.** Something a provider can be asked besides a
 message, such as listing its models or signing in. It describes its

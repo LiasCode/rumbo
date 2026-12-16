@@ -324,13 +324,14 @@ such.
 
 ## The providers rumbo comes with
 
-There are two (`crates/providers`): anthropic, for the Claude API, and
-openai, for OpenAI's API and for the many servers, local and hosted, that
-speak it. The second speaks either of the two APIs OpenAI has, since most
-servers have only the older one, and OpenAI's reasoning models need the newer
-one to use tools. What both do the same way, reaching a server, telling a
-failure that may pass from one that will not, and the key of a server, is
-written once.
+There are three (`crates/providers`): anthropic, for the Claude API; openai,
+for OpenAI's API and for the many servers, local and hosted, that speak it;
+and chatgpt, for the plan a person has with ChatGPT. The second speaks either
+of the two APIs OpenAI has, since most servers have only the older one, and
+OpenAI's reasoning models need the newer one to use tools. The third speaks
+the newer one, under the conditions of the plans. What they do the same way,
+reaching a server, telling a failure that may pass from one that will not,
+and the key of a server, is written once.
 
 They are providers like one anybody writes. The host starts each as a
 process of its own, which is the `rumbo` program asked to be that provider,
@@ -342,9 +343,19 @@ it, is a crate of its own (`crates/serve`), as the front end's end is.
 given once by the person, through the provider's function to sign in, and kept
 in a file of rumbo's directory that only the user can read. It is kept by the
 address of its server, so a key never goes to another server than the one it
-was given for. It is the file the rumbo written in Go keeps, and what else
-that one keeps there is left as it is. Only the providers use this crate: the
-host neither reads nor sees a credential.
+was given for. It is the file the rumbo written in Go keeps, so a sign-in of
+one is the other's too. Only the providers use this crate: the host neither
+reads nor sees a credential.
+
+**Signing in** (`crates/signin`, `crates/providers/src/chatgpt`). A server
+with accounts gives no key: the person agrees in their browser, which comes
+back to an address where the provider waits on their own machine, or whose
+address they paste when the browser runs on another. What that gives expires
+and is renewed with a token that works once. So only one process renews it at
+a time, under the lock of the file it is kept in, the others take what that
+one got, and a renewal that began is finished even if who asked for it is
+cancelled. Whose account it is is taken only from a proof that the server
+signed.
 
 ## The front ends rumbo comes with
 
@@ -402,13 +413,15 @@ the shell tool runs, bash on Unix and PowerShell on Windows
 (`crates/core/src/tools/os`); and how a front end the host starts is given
 its ends of the protocol, as the file descriptors 3 and 4 on Unix and as two
 handles it inherits on Windows, which passes a program no descriptor past
-its three (`crates/frontend/src/os`). Three more are a file each: which file
+its three (`crates/frontend/src/os`). Four more are a file each: which file
 a process locks to have a session for itself, the entries themselves on Unix
 and a file beside them on Windows, where a locked file cannot be read by
 anyone else, nor a directory renamed while it is open
 (`crates/session/src/os.rs`); how a directory is held, with a
 file in it on Windows, which cannot lock one (`crates/files/src/lib.rs`);
-and how the system asks the program to end (`crates/cli/src/signals.rs`).
+how the system asks the program to end (`crates/cli/src/signals.rs`); and
+what opens an address in the person's browser, where there is one
+(`crates/cli/src/browser.rs`).
 What the processes of the harness use is asked of `ps`, which Windows does
 not have, so there the harness says that it cannot tell
 (`crates/agent/src/processes.rs`).
