@@ -10,12 +10,10 @@ function, `forget`, is a command for you, which asks before it forgets them.
 rumbo starts an extension once and keeps it while it runs, so what one call
 leaves is there for the next, in any session.
 
-Register it in rumbo's config.yaml, and the runs that start from then on
-have it:
+Register it, and the runs that start from then on have it:
 
-    extensions:
-      notes:
-        command: [python3, /path/to/examples/extension.py]
+    rumbo extension add notes python3 /path/to/examples/extension.py
+    rumbo extension show notes
 
 Then ask rumbo to remember something, and in another task what it knows. A
 front end offers /notes-forget, which forgets it all.
@@ -119,9 +117,9 @@ for frame in frames():
     method = frame.get("method")
 
     if method == "initialize":
-        # `params.config` holds what the user chose for this extension, its
-        # `config` in rumbo's config.yaml. An error here refuses it, and a
-        # front end that was changing it does not keep the change.
+        # `params.config` holds what the user chose for this extension in
+        # rumbo (`rumbo extension set notes field=value`). An error here
+        # refuses it, and rumbo does not keep the change.
         result = {"protocol": 1, "name": "notes", "tools": TOOLS, "sections": SECTIONS, "functions": FUNCTIONS}
         send({"id": frame["id"], "result": result})
 

@@ -1,4 +1,6 @@
+use crate::commands::{self, Asked};
 use crate::error::Error;
+use crate::plugins::Kind;
 use crate::sessions::{self, Sessions};
 
 pub const USAGE: &str = "\
@@ -9,6 +11,12 @@ Usage:
   rumbo serve [flags]         be the host for a front end on stdin/stdout
   rumbo sessions [-all]       list the sessions of this directory, or of every one; they
                               are renamed and deleted with rename, rm, and prune
+  rumbo config                what is chosen and what applies, and where each comes from
+  rumbo system ...            show and set the settings of rumbo itself
+  rumbo provider ...          add, show, and set providers: their model, configuration,
+                              and options
+  rumbo frontend ...          add, show, and set front ends
+  rumbo extension ...         add, show, and set extensions, which give the model tools
   rumbo version               print the version
   rumbo help                  print this
 
@@ -25,35 +33,26 @@ Flags:
 
 A session keeps what -p, -m, and -o choose, also one that is continued.
 
-What is chosen is read from config.yaml in rumbo's directory, which is
-RUMBO_HOME, or .rumbo in your home directory.
+What is chosen is kept in config.yaml in rumbo's directory, which is
+RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 ";
 
 /// The commands the rumbo written in Go has that this one does not yet.
 /// They are refused by name, so that one of them is not taken for a task
 /// and given to the model.
-const LATER: [&str; 12] = [
-    "skills",
-    "log",
-    "request",
-    "config",
-    "system",
-    "provider",
-    "frontend",
-    "extension",
-    "plugin",
-    "provide",
-    "attach",
-    "extend",
+const LATER: [&str; 7] = [
+    "skills", "log", "request", "plugin", "provide", "attach", "extend",
 ];
 
 /// What rumbo is asked to do.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
     Help,
     Version,
     /// Do something with the stored sessions.
     Sessions(Sessions),
+    /// Show or change what is chosen.
+    Chosen(Asked),
     /// Start a front end and be its host.
     Launch(Flags),
     /// Be the host of the front end that started rumbo.
@@ -88,6 +87,12 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
 
         "sessions" => sessions::parse(&args[1..]).map(Command::Sessions),
 
+        "config" => commands::parse_config(&args[1..]).map(Command::Chosen),
+        "system" => commands::parse_system(&args[1..]).map(Command::Chosen),
+        "provider" => programs(Kind::Provider, args),
+        "frontend" => programs(Kind::Frontend, args),
+        "extension" => programs(Kind::Extension, args),
+
         "serve" => {
             let flags = flags(&args[1..])?;
 
@@ -108,6 +113,10 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
 
         _ => Ok(Command::Launch(flags(args)?)),
     }
+}
+
+fn programs(kind: Kind, args: &[String]) -> Result<Command, Error> {
+    commands::parse_programs(kind, &args[1..]).map(Command::Chosen)
 }
 
 /// Reads the flags, which come before the objective. A word that is not a

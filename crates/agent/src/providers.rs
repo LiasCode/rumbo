@@ -4,13 +4,15 @@
 //! is started to say it, and a change is tried before it is kept.
 
 use rumbo_frontend::Item;
-use rumbo_provider::{Choice, Description};
+use rumbo_provider::{Choice, Description, Listing};
 use serde_json::{Map, Value};
 
 use crate::configuration::{CONFIG_FILE, Change, Set};
 use crate::functions::{Answer, UNSET, changes, item, marked, takes, words};
-use crate::harness::Harness;
-use crate::options::{self, shown};
+use crate::harness::{Chosen, Harness};
+use crate::options::{self, nothing_to_give_back, shown};
+use crate::setup::Setup;
+use crate::source::Source;
 
 /// The model a new session starts with. It is set as a field of the
 /// configuration is, but it is the harness that reads it, not the provider.
@@ -20,28 +22,30 @@ const MODEL: &str = "model";
 const FROM_SESSION: &str = "session";
 const FROM_DEFAULT: &str = "default";
 
-impl Harness {
+/// What a provider says of its settings once it started.
+struct Known {
+    offers: Description,
+    /// Its configuration, with its own default for every field.
+    in_force: Option<Value>,
+}
+
+impl Setup {
     /// Starts a provider and says the value of each of its settings that
-    /// applies and where it comes from, with what the session chose over
-    /// the rest when it is the one it uses, and what else it offers.
-    pub(crate) async fn provider_show(&self, name: Option<&str>) -> Result<String, String> {
-        let chosen = self.now().chosen.clone();
-        let name = name.unwrap_or(&chosen.provider).to_string();
-        let set = self.configuration.provider(&name)?;
+    /// applies and where it comes from, and what else it offers.
+    pub async fn provider_show(&self, name: &str) -> Result<String, String> {
+        self.provider_shown(name, None).await
+    }
 
-        // One of its own, and not the one at hand, which may have started
-        // with what was set before.
-        let source = self
-            .configuration
-            .connect(&name, None, self.diagnostics.clone())?;
+    /// Says what [`Setup::provider_show`] does, with what a session that
+    /// uses the provider chose over the rest.
+    pub(crate) async fn provider_shown(
+        &self,
+        name: &str,
+        session: Option<Chosen>,
+    ) -> Result<String, String> {
+        let set = self.configuration.provider(name)?;
 
-        let described = source.describe().await;
-        let in_force = source.in_force();
-
-        source.close().await;
-
-        let offers = described.map_err(words)?;
-        let session = Some(chosen).filter(|chosen| chosen.provider == name);
+        let Known { offers, in_force } = self.known(name, &[]).await?;
 
         let (model, from) = match &session {
             Some(chosen) if !chosen.model.is_empty() => (chosen.model.as_str(), FROM_SESSION),
@@ -127,71 +131,227 @@ impl Harness {
         Ok(lines.join("\n"))
     }
 
-    /// Changes a setting of a provider. The provider is started first, for
-    /// what it says of its settings, and then with the change, which is the
-    /// test that it takes it: when it does not, nothing is kept.
-    pub(crate) async fn provider_set(&self, name: &str, change: &str) -> Result<String, String> {
-        let _one = self.setting.lock().await;
+    /// Changes settings of a provider, each change written `name=value`,
+    /// where an empty value gives one back to its default. The provider is
+    /// started first, for what it says of its settings, and then with the
+    /// changes, which is the test that it takes them: when it does not,
+    /// none is kept.
+    pub async fn provider_set(&self, name: &str, written: &[String]) -> Result<String, String> {
+        let _one = self.changing.lock().await;
 
-        let (setting, written) = options::change(change)?;
+        let asked = options::changes(written)?;
         let set = self.configuration.provider(name)?;
 
-        let (change, said) = match (setting, written) {
-            (MODEL, "") if set.model.is_empty() => {
-                return Err(format!(
-                    "{name} has no model set in {CONFIG_FILE}, so there is nothing to give back"
-                ));
-            }
-
-            (MODEL, "") => (
-                Change::Model(None),
-                format!("model: taken out; a new session that uses {name} has to be given one"),
-            ),
-
-            (MODEL, model) => (
-                Change::Model(Some(model.to_string())),
-                format!("model = {model}; a new session that uses {name} starts with it"),
-            ),
-
-            (_, "") if field(set.own.as_ref(), setting).is_none() => {
-                return Err(nothing_to_give_back(
-                    name,
-                    setting,
-                    set.config.as_ref(),
-                    set.origin.as_deref(),
-                ));
-            }
-
-            (_, "") => (
-                Change::Field(setting.to_string(), None),
-                format!("{setting}: given back to its default"),
-            ),
-
-            _ => {
-                let described = self.described(name, setting).await?;
-                let value = options::value(&described, written)?;
-                let said = format!("{setting} = {}", shown(&value));
-
-                (Change::Field(setting.to_string(), Some(value)), said)
-            }
+        // One that does not start as it is says nothing, and any setting is
+        // taken, as it is written: it may be what makes it start.
+        let known = if asked.iter().any(|(setting, _)| *setting != MODEL) {
+            self.known(name, &[]).await.ok()
+        } else {
+            None
         };
 
+        let (changes, said): (Vec<Change>, Vec<String>) = asked
+            .into_iter()
+            .map(|(setting, written)| change(name, &set, known.as_ref(), setting, written))
+            .collect::<Result<_, _>>()?;
+
         // The model is not the provider's to read when it starts.
-        if !matches!(change, Change::Model(_)) {
-            self.tried(name, &change).await.map_err(|why| {
+        if !changes
+            .iter()
+            .all(|change| matches!(change, Change::Model(_)))
+        {
+            self.known(name, &changes).await.map_err(|why| {
                 format!("{name} did not start with that, so nothing was changed: {why}")
             })?;
         }
 
-        self.configuration.keep(name, &change)?;
+        self.configuration.keep(name, &changes)?;
+
+        Ok(format!(
+            "{}\nkept in {CONFIG_FILE}; it applies to the runs that start from now on",
+            said.join("\n")
+        ))
+    }
+
+    /// The models a provider offers, asking it. There are none when it does
+    /// not list them.
+    pub async fn provider_models(&self, name: &str) -> Result<Vec<Listing>, String> {
+        let source = self
+            .configuration
+            .connect(name, &[], self.provider_says.clone())?;
+
+        let listed = models(name, &*source).await;
+
+        source.close().await;
+
+        listed
+    }
+
+    /// Registers a provider, once it was started, which is the test that it
+    /// works. Its configuration is an object.
+    pub async fn provider_add(
+        &self,
+        name: &str,
+        command: Vec<String>,
+        config: Option<Value>,
+    ) -> Result<String, String> {
+        let _one = self.changing.lock().await;
+
+        let changes = [Change::Register { command, config }];
+
+        self.known(name, &changes)
+            .await
+            .map_err(|why| format!("the provider {name} was not registered: {why}"))?;
+
+        self.configuration.keep(name, &changes)?;
+
+        Ok(format!(
+            "registered the provider {name}, which started; showing it says its settings and \
+             what it offers"
+        ))
+    }
+
+    /// Starts a provider as it would be with `changes`, for what it says of
+    /// its settings, and stops it. It is a process of its own, and not one
+    /// at work, which may have started with what was set before.
+    async fn known(&self, name: &str, changes: &[Change]) -> Result<Known, String> {
+        let source = self
+            .configuration
+            .connect(name, changes, self.provider_says.clone())?;
+
+        let described = source.describe().await;
+        let in_force = source.in_force();
+
+        source.close().await;
+
+        Ok(Known {
+            offers: described.map_err(words)?,
+            in_force,
+        })
+    }
+}
+
+/// Reads a change of the setting `setting` of a provider for which `set` is
+/// set, with what it did in words.
+fn change(
+    name: &str,
+    set: &Set,
+    known: Option<&Known>,
+    setting: &str,
+    written: &str,
+) -> Result<(Change, String), String> {
+    Ok(match (setting, written) {
+        (MODEL, "") if set.model.is_empty() => {
+            return Err(format!(
+                "{name} has no model set in {CONFIG_FILE}, so there is nothing to give back"
+            ));
+        }
+
+        (MODEL, "") => (
+            Change::Model(None),
+            format!("model: taken out; a new session that uses {name} has to be given one"),
+        ),
+
+        (MODEL, model) => (
+            Change::Model(Some(model.to_string())),
+            format!("model = {model}; a new session that uses {name} starts with it"),
+        ),
+
+        (_, "") if field(set.own.as_ref(), setting).is_none() => {
+            return Err(nothing_to_give_back(
+                name,
+                setting,
+                set.config.as_ref(),
+                set.origin.as_deref(),
+            ));
+        }
+
+        (_, "") => (
+            Change::Field(setting.to_string(), None),
+            format!("{setting}: given back to its default"),
+        ),
+
+        _ => {
+            let value = match known {
+                Some(known) => options::value(&known.setting(name, setting)?, written)?,
+                None => options::undescribed(setting, written)?,
+            };
+
+            let said = format!("{setting} = {}", shown(&value));
+
+            (Change::Field(setting.to_string(), Some(value)), said)
+        }
+    })
+}
+
+impl Known {
+    /// What describes the setting `name`: the field or the option the
+    /// provider describes, or else a field its configuration in force
+    /// holds, by the value it has.
+    fn setting(&self, provider: &str, name: &str) -> Result<Choice, String> {
+        let Self { offers, in_force } = self;
+
+        if let Some(described) = settings(offers).find(|known| known.name == name) {
+            return Ok(described.clone());
+        }
+
+        if let Some(value) = field(in_force.as_ref(), name) {
+            let kind = match value {
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                _ => "",
+            };
+
+            return Ok(Choice {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                ..Choice::default()
+            });
+        }
+
+        let mut names = vec![MODEL.to_string()];
+
+        names.extend(settings(offers).map(|known| known.name.clone()));
+        names.extend(undescribed(offers, &[in_force.as_ref()]));
+
+        Err(format!(
+            "{provider} has no setting {name:?}; its settings are {}",
+            names.join(", ")
+        ))
+    }
+}
+
+/// The models the provider `name` lists, of which there are none when it
+/// does not.
+pub(crate) async fn models(name: &str, source: &dyn Source) -> Result<Vec<Listing>, String> {
+    match &source.describe().await.map_err(words)?.model {
+        Some(model) => takes(source, model)
+            .await
+            .map_err(|error| format!("the models of {name}: {error}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+impl Harness {
+    /// Shows a provider, or the session's, with what the session chose over
+    /// the rest when it is the one it uses.
+    pub(crate) async fn provider_show(&self, name: Option<&str>) -> Result<String, String> {
+        let chosen = self.now().chosen.clone();
+        let name = name.unwrap_or(&chosen.provider).to_string();
+        let session = Some(chosen).filter(|chosen| chosen.provider == name);
+
+        self.setup.provider_shown(&name, session).await
+    }
+
+    pub(crate) async fn provider_set(&self, name: &str, change: &str) -> Result<String, String> {
+        let said = self.setup.provider_set(name, &[change.to_string()]).await?;
 
         // A provider reads its configuration when it starts, so the next
         // run starts another. One at work ends what it is doing.
         self.now().forget(name);
 
-        Ok(format!(
-            "{said}\nkept in {CONFIG_FILE}; it applies to the runs that start from now on"
-        ))
+        Ok(said)
     }
 
     /// Lists the changes `provider-set` takes for a provider: its models,
@@ -232,25 +392,13 @@ impl Harness {
         Ok(values.into())
     }
 
-    /// Registers a provider, once it was started, which is the test that it
-    /// works.
     pub(crate) async fn provider_add(&self, name: &str, command: &str) -> Result<String, String> {
-        let _one = self.setting.lock().await;
-
         let command = command.split_whitespace().map(str::to_string).collect();
-        let change = Change::Register(command);
+        let said = self.setup.provider_add(name, command, None).await?;
 
-        self.tried(name, &change)
-            .await
-            .map_err(|why| format!("the provider {name} was not registered: {why}"))?;
-
-        self.configuration.keep(name, &change)?;
         self.now().forget(name);
 
-        Ok(format!(
-            "registered the provider {name}, which started; showing it says its settings and \
-             what it offers"
-        ))
+        Ok(said)
     }
 
     pub(crate) fn provider_remove(&self, name: &str) -> Result<String, String> {
@@ -267,68 +415,6 @@ impl Harness {
         now.forget(name);
 
         Ok(said)
-    }
-
-    /// Starts the provider `name` as it would be with a change, and stops
-    /// it.
-    async fn tried(&self, name: &str, change: &Change) -> Result<(), String> {
-        let source = self
-            .configuration
-            .connect(name, Some(change), self.diagnostics.clone())?;
-
-        let started = source.describe().await;
-
-        source.close().await;
-
-        started.map(drop).map_err(words)
-    }
-
-    /// What describes the setting `name` of a provider: the field or the
-    /// option the provider describes, or else a field its configuration in
-    /// force holds, by the value it has. A provider that does not start as
-    /// it is says nothing, and any name is taken, as it is written: it may
-    /// be what makes it start.
-    async fn described(&self, provider: &str, name: &str) -> Result<Choice, String> {
-        let any = Choice {
-            name: name.to_string(),
-            ..Choice::default()
-        };
-
-        let (_, source) = self.source(Some(provider))?;
-
-        let Ok(offers) = source.describe().await else {
-            return Ok(any);
-        };
-
-        let in_force = source.in_force();
-
-        if let Some(described) = settings(&offers).find(|known| known.name == name) {
-            return Ok(described.clone());
-        }
-
-        if let Some(value) = field(in_force.as_ref(), name) {
-            let kind = match value {
-                Value::Bool(_) => "boolean",
-                Value::Number(_) => "number",
-                Value::String(_) => "string",
-                _ => "",
-            };
-
-            return Ok(Choice {
-                kind: kind.to_string(),
-                ..any
-            });
-        }
-
-        let mut names = vec![MODEL.to_string()];
-
-        names.extend(settings(&offers).map(|known| known.name.clone()));
-        names.extend(undescribed(&offers, &[in_force.as_ref()]));
-
-        Err(format!(
-            "{provider} has no setting {name:?}; its settings are {}",
-            names.join(", ")
-        ))
     }
 }
 
@@ -392,28 +478,6 @@ fn undescribed(offers: &Description, objects: &[Option<&Value>]) -> Vec<String> 
 /// The value of a field of an object that may not be there.
 pub(crate) fn field<'a>(object: Option<&'a Value>, name: &str) -> Option<&'a Value> {
     object?.get(name)
-}
-
-/// Why a setting of a program that is not in the file cannot be given back,
-/// where `config` is what the program is started with.
-pub(crate) fn nothing_to_give_back(
-    program: &str,
-    name: &str,
-    config: Option<&Value>,
-    origin: Option<&str>,
-) -> String {
-    let mut said = format!(
-        "{name} is not set for {program} in {CONFIG_FILE}, so there is nothing to give back"
-    );
-
-    if let (Some(value), Some(origin)) = (field(config, name), origin) {
-        said.push_str(&format!(
-            "; {} is how the {origin} brings it, and setting it changes that",
-            shown(value)
-        ));
-    }
-
-    said
 }
 
 /// A setting as a person reads it: its value, where it comes from, and,

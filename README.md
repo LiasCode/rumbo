@@ -54,11 +54,22 @@ git diff | rumbo -m <model> > review.txt
 rumbo -c "and fix it"       # in the session of before
 ```
 
-What it starts is what you chose in `config.yaml`, in rumbo's directory:
-`RUMBO_HOME`, or `.rumbo` in your home directory. It is the file the rumbo
-written in Go keeps, with its sessions and its plugins, so both work with
-the same ones. A front end can change it, one value at a time, and what you
-wrote in it stays as you wrote it:
+What it starts is what you chose:
+
+```sh
+rumbo provider add local /path/to/provider
+rumbo provider show local                       # what it can be set to
+rumbo provider set local model=qwen3-coder
+rumbo system set default_provider=local
+rumbo config                                    # all that is chosen
+```
+
+`rumbo frontend` and `rumbo extension` do the same for those, and a front
+end can do it, too. What is chosen is kept in `config.yaml`, in rumbo's
+directory: `RUMBO_HOME`, or `.rumbo` in your home directory. It is the file
+the rumbo written in Go keeps, with its sessions and its plugins, so both
+work with the same ones. You can edit it, and what you wrote in it stays as
+you wrote it:
 
 ```yaml
 system:
@@ -82,12 +93,10 @@ in rumbo's directory and in the one you work in, and of your
 An extension gives the model more tools than rumbo's own, tells it things
 when a run starts, and gives you commands. It is any program that speaks the
 Agent Extension Protocol, as [examples/extension.py](examples/extension.py)
-does, registered with its command:
+does, added with its command:
 
-```yaml
-extensions:
-  notes:
-    command: [python3, /path/to/rumbo/examples/extension.py]
+```sh
+rumbo extension add notes python3 /path/to/rumbo/examples/extension.py
 ```
 
 rumbo gives the model your rights: it reads, writes, and runs commands as
@@ -98,9 +107,7 @@ you, without asking and without a sandbox.
 - A provider of rumbo's own, and its terminal UI: a provider has to be
   registered, or brought by a plugin already added, and the front end it
   comes with is `plain`.
-- The commands that show and change what is chosen: `config`, `system`,
-  `provider`, `frontend`, `plugin`, `log`, `request`, and the rest. The file
-  is edited by hand, or from a front end.
+- The commands `plugin`, `skills`, `log`, and `request`.
 - The `computer` tool.
 
 Each layer has an example that uses it alone, for whoever builds on one:

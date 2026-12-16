@@ -5,9 +5,11 @@
 
 mod args;
 mod chosen;
+mod commands;
 mod config;
 mod edit;
 mod error;
+mod frontends;
 mod home;
 mod host;
 mod plugins;
@@ -56,6 +58,7 @@ fn run(args: &[String]) -> Result<i32, Error> {
         }
 
         Command::Sessions(asked) => sessions::run(asked),
+        Command::Chosen(asked) => wait(commands::run(asked)),
         Command::Launch(flags) => wait(host::launch(flags)),
         Command::Serve(flags) => wait(host::serve(flags)),
     }

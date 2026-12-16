@@ -16,10 +16,9 @@ The host's side of it is the `rumbo-frontend` crate
 ([crates/frontend](../crates/frontend)); the host is the harness, the
 `rumbo-agent` crate ([crates/agent](../crates/agent)), and `rumbo` is the
 program that starts it ([crates/cli](../crates/cli)). They do all that this
-document says of the host but for two things: `system-set` refuses
+document says of the host but for one thing: `system-set` refuses
 `computer`, the setting of a tool that is not there yet, and `config` says
-so of it; and what is chosen for a front end is set in `config.yaml`, since
-there is no `rumbo frontend set` yet.
+so of it.
 
 ## Transport
 

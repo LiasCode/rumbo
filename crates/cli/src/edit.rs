@@ -38,13 +38,13 @@ fn owned(keys: &[&str]) -> Vec<String> {
     keys.iter().map(|key| key.to_string()).collect()
 }
 
-/// Changes the configuration file at `path` as `decide` says, which is
-/// given what the file holds. The directory is held from before the file is
+/// Makes in the configuration file at `path` the changes `decide` says,
+/// which is given what the file holds: all of them, or none. The directory is held from before the file is
 /// read until it is written, so two processes do not lose each other's
 /// change. A file rumbo cannot read is not changed.
 pub fn change(
     path: &Path,
-    decide: impl FnOnce(&Config) -> Result<Edit, Error>,
+    decide: impl FnOnce(&Config) -> Result<Vec<Edit>, Error>,
 ) -> Result<(), Error> {
     // A file that is a link, as one kept with someone's dotfiles is, stays
     // one: what it points to is what is replaced.
@@ -64,8 +64,11 @@ pub fn change(
     let wrong = |why: String| Error::said(format!("{}: {why}", path.display()));
 
     let config = config::read::<Config>(&written).map_err(|error| wrong(error.to_string()))?;
-    let edit = decide(&config)?;
-    let changed = edited(&written, &edit).map_err(wrong)?;
+
+    let changed = decide(&config)?
+        .iter()
+        .try_fold(written.clone(), |written, edit| edited(&written, edit))
+        .map_err(wrong)?;
 
     if changed != written {
         rumbo_files::replace(&path, changed.as_bytes())?;
@@ -534,7 +537,7 @@ extensions:
     fn a_file_is_changed_where_it_is_and_only_when_it_can_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kept").join("config.yaml");
-        let turns = |_: &Config| Ok(Edit::put(&["system", "max_turns"], json!(9)));
+        let turns = |_: &Config| Ok(vec![Edit::put(&["system", "max_turns"], json!(9))]);
 
         // It is made, with its directory, when it is not there.
         change(&path, turns).unwrap();
@@ -561,7 +564,10 @@ extensions:
         fs::write(&file, "system:\n  max_turns: 1\n").unwrap();
         std::os::unix::fs::symlink(&file, &link).unwrap();
 
-        change(&link, |_| Ok(Edit::put(&["system", "max_turns"], json!(9)))).unwrap();
+        change(&link, |_| {
+            Ok(vec![Edit::put(&["system", "max_turns"], json!(9))])
+        })
+        .unwrap();
 
         assert!(link.symlink_metadata().unwrap().is_symlink());
         assert_eq!(

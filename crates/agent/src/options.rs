@@ -6,6 +6,8 @@
 use rumbo_provider::{Choice, Description};
 use serde_json::{Map, Value};
 
+use crate::configuration::CONFIG_FILE;
+
 /// What a person's changes left chosen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Left {
@@ -71,6 +73,23 @@ pub fn choose(
     })
 }
 
+/// Reads changes as a person writes them, each name once.
+pub fn changes(written: &[String]) -> Result<Vec<(&str, &str)>, String> {
+    let mut changes: Vec<(&str, &str)> = Vec::new();
+
+    for each in written {
+        let (name, value) = change(each)?;
+
+        if changes.iter().any(|(known, _)| *known == name) {
+            return Err(format!("{name} is given twice"));
+        }
+
+        changes.push((name, value));
+    }
+
+    Ok(changes)
+}
+
 /// Reads a change as a person writes it, `name=value`, where an empty value
 /// gives the name back to what is under it.
 pub(crate) fn change(written: &str) -> Result<(&str, &str), String> {
@@ -78,6 +97,18 @@ pub(crate) fn change(written: &str) -> Result<(&str, &str), String> {
         .split_once('=')
         .filter(|(name, _)| !name.is_empty())
         .ok_or_else(|| format!("a change is name=value, such as effort=high, got {written:?}"))
+}
+
+/// Reads the value written for the setting `name` of a program that does
+/// not describe it: true and 3 are a boolean and a number, and anything
+/// else is text.
+pub fn undescribed(name: &str, written: &str) -> Result<Value, String> {
+    let any = Choice {
+        name: name.to_string(),
+        ..Choice::default()
+    };
+
+    value(&any, written)
 }
 
 /// Reads the value written for an option as what the provider says the
@@ -121,11 +152,41 @@ pub(crate) fn plain(value: &Value) -> String {
 
 /// A value as a person reads it: text without its quotes, unless there is
 /// none.
-pub(crate) fn shown(value: &Value) -> String {
+pub fn shown(value: &Value) -> String {
     match value {
         Value::String(text) if text.is_empty() => value.to_string(),
         _ => plain(value),
     }
+}
+
+/// Reads the configuration of a program as a person writes it, a JSON
+/// object. One with nothing in it is none.
+pub fn configuration(written: &str) -> Result<Option<Value>, String> {
+    serde_json::from_str(written)
+        .map(object)
+        .map_err(|error| format!("its configuration is not a JSON object: {error}"))
+}
+
+/// Why a setting of a program that is not in the file cannot be given back,
+/// where `config` is what the program is started with.
+pub fn nothing_to_give_back(
+    program: &str,
+    name: &str,
+    config: Option<&Value>,
+    origin: Option<&str>,
+) -> String {
+    let mut said = format!(
+        "{name} is not set for {program} in {CONFIG_FILE}, so there is nothing to give back"
+    );
+
+    if let (Some(value), Some(origin)) = (config.and_then(|config| config.get(name)), origin) {
+        said.push_str(&format!(
+            "; {} is how the {origin} brings it, and setting it changes that",
+            shown(value)
+        ));
+    }
+
+    said
 }
 
 /// The fields of a provider's configuration that the provider describes as

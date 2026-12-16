@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use rumbo_core::tools::Tools;
 use rumbo_core::{CancellationToken, Loop, SYSTEM_PROMPT};
-use rumbo_extension::{Extensions, Offers, Own};
+use rumbo_extension::{Extensions, Named, Offers};
 use rumbo_frontend::{
     Attached, Connection, Described, Finished, FrontendError, Handle, History, Host, HostResult,
     Invocation, Owner, ProcessRole, ProcessUse, Run, RunParams, SOURCE_EXTENSION, SOURCE_PROVIDER,
@@ -26,6 +26,7 @@ use crate::followers::Followers;
 use crate::functions::{self, EXTENSION_RM, words};
 use crate::options::{configured, over};
 use crate::processes::{self, Started};
+use crate::setup::Setup;
 use crate::source::Source;
 use crate::told;
 
@@ -175,11 +176,19 @@ where
     let person = handle.clone();
     let clipping = tools.clone();
 
-    let extensions = Extensions::new(
-        Arc::new(move |name: &str, line: &str| {
-            person.log(SOURCE_EXTENSION, &format!("{name}: {line}"));
-        }),
-        move |text: &str| clipping.clip(text),
+    let extension_says: Named = Arc::new(move |name: &str, line: &str| {
+        person.log(SOURCE_EXTENSION, &format!("{name}: {line}"));
+    });
+
+    let extensions = Extensions::new(extension_says.clone(), move |text: &str| {
+        clipping.clip(text)
+    });
+
+    let setup = Setup::new(
+        configuration.clone(),
+        diagnostics,
+        extension_says,
+        tools.clone(),
     );
 
     // An extension that asks is told what the front end is told, but for
@@ -199,14 +208,13 @@ where
         handle,
         store,
         configuration,
-        diagnostics,
+        setup,
         now: Mutex::new(Now {
             session,
             chosen,
             sources: HashMap::new(),
         }),
         busy: Arc::default(),
-        setting: tokio::sync::Mutex::default(),
         tools,
         extensions,
         frontend_pid: settings.frontend_pid,
@@ -235,15 +243,11 @@ pub(crate) struct Harness {
     pub handle: Handle,
     pub store: Store,
     pub configuration: Arc<dyn Configuration>,
-    /// Where what the providers write to their stderr goes.
-    pub diagnostics: Diagnostics,
+    /// What is set there for the providers and the extensions.
+    pub setup: Setup,
     now: Mutex<Now>,
     /// What works in the session, which is one thing at a time.
     busy: Arc<Mutex<Option<Busy>>>,
-    /// Held while what is set for a provider or an extension changes: it is
-    /// tried first, which takes a while, and two changes at once would each
-    /// be tried without the other.
-    pub setting: tokio::sync::Mutex<()>,
     /// Rumbo's own tools, with what they share, such as the processes the
     /// model left running.
     tools: Arc<Tools>,
@@ -380,14 +384,6 @@ impl Harness {
         })
     }
 
-    /// What every run has of rumbo's own, whatever the extensions give it.
-    pub fn own(&self) -> Own {
-        Own {
-            tools: self.tools.all(),
-            sections: ambient::names(),
-        }
-    }
-
     /// The provider called `name`, or the session's, with its name. The
     /// same one answers until the session uses another.
     pub fn source(&self, name: Option<&str>) -> Result<(String, Arc<dyn Source>), String> {
@@ -400,7 +396,7 @@ impl Harness {
 
         let source = self
             .configuration
-            .connect(&name, None, self.diagnostics.clone())?;
+            .connect(&name, &[], self.setup.provider_says.clone())?;
 
         now.sources.insert(name.clone(), source.clone());
 
@@ -482,7 +478,7 @@ impl Host for Harness {
 
         let config = self.configuration.provider(&chosen.provider)?.config;
         let places = self.places()?;
-        let programs = self.programs()?;
+        let programs = self.setup.extensions()?;
         let (_, provider) = self.source(Some(&chosen.provider))?;
 
         // Another provider that was only asked what it offers is done.
@@ -503,7 +499,7 @@ impl Host for Harness {
             };
 
             let starting = tokio::select! {
-                started = self.extensions.start(programs, self.own()) => started,
+                started = self.extensions.start(programs, self.setup.own()) => started,
                 _ = run.cancel().cancelled() => return failed("cancelled".to_string()),
             };
 

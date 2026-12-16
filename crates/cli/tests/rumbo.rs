@@ -795,6 +795,271 @@ async fn what_a_person_changes_is_kept_in_their_file_as_they_wrote_it() {
     assert_eq!(front.close().await, Some(0));
 }
 
+/// What rumbo says when it does what it is told, with nothing to tell
+/// about it.
+async fn done(home: &Home, args: &[&str]) -> String {
+    let (code, said, told) = home.said(args).await;
+
+    assert_eq!((code, told.as_str()), (Some(0), ""), "{args:?}");
+
+    said.trim_end().to_string()
+}
+
+/// What rumbo says when it refuses what it is told, which changes nothing.
+async fn refused(home: &Home, args: &[&str]) -> String {
+    let config = home.path().join("config.yaml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let (code, said, told) = home.said(args).await;
+
+    assert_eq!((code, said.as_str()), (Some(1), ""), "{args:?}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+
+    told.trim_end().to_string()
+}
+
+#[tokio::test]
+async fn providers_are_added_set_and_removed_from_the_command_line() {
+    let home = Home::new("# mine\n");
+    let written = || std::fs::read_to_string(home.path().join("config.yaml")).unwrap();
+
+    replies(home.path(), "canned", &[]);
+
+    assert_eq!(
+        done(&home, &["provider", "list"]).await,
+        "there are no providers yet; add registers one"
+    );
+
+    let command: Vec<String> =
+        serde_json::from_str(&canned(&home.path().display().to_string(), "canned")).unwrap();
+
+    let mut add = vec![
+        "provider",
+        "add",
+        "-config",
+        "{\"url\": \"here\"}",
+        "canned",
+    ];
+
+    add.extend(command.iter().map(String::as_str));
+
+    assert!(
+        done(&home, &add)
+            .await
+            .starts_with("registered the provider canned, which started;")
+    );
+
+    assert!(
+        refused(&home, &add)
+            .await
+            .ends_with("already has the provider canned; remove it first, or use another name")
+    );
+
+    // Several changes are tried and kept at once, and none when one of them
+    // is not taken.
+    assert_eq!(
+        done(
+            &home,
+            &["provider", "set", "canned", "effort=high", "model=small"]
+        )
+        .await,
+        "effort = high\nmodel = small; a new session that uses canned starts with it\n\
+         kept in config.yaml; it applies to the runs that start from now on"
+    );
+
+    for (changes, why) in [
+        (
+            ["model=big", "effort=huge"],
+            "rumbo: effort is one of: low, high; got \"huge\"",
+        ),
+        (
+            ["effort=low", "effort=high"],
+            "rumbo: effort is given twice",
+        ),
+        (
+            ["effort=low", "effrot=low"],
+            "rumbo: canned has no setting \"effrot\"; its settings are model, effort",
+        ),
+    ] {
+        let args = [&["provider", "set", "canned"][..], &changes].concat();
+
+        assert_eq!(refused(&home, &args).await, why);
+    }
+
+    let shown = done(&home, &["provider", "show", "canned"]).await;
+
+    assert!(shown.contains("model = small  (config.yaml)"), "{shown}");
+    assert!(shown.contains("effort = high  (config.yaml)"), "{shown}");
+    assert!(shown.contains("url = here  (config.yaml)"), "{shown}");
+
+    assert_eq!(
+        done(&home, &["provider", "models", "canned"]).await,
+        "canned does not list its models; give the one you want as it names it"
+    );
+
+    assert!(
+        done(&home, &["provider", "list"])
+            .await
+            .ends_with("model small")
+    );
+
+    // One that does not start is not kept.
+    assert!(
+        refused(&home, &["provider", "add", "none", "/there/is/none"])
+            .await
+            .starts_with("rumbo: the provider none was not registered: ")
+    );
+
+    done(&home, &["system", "set", "default_provider=canned"]).await;
+
+    assert_eq!(
+        done(&home, &["provider", "rm", "canned"]).await,
+        "removed the provider canned; a new session still starts with it, so choose another as \
+         default_provider"
+    );
+
+    assert_eq!(
+        refused(&home, &["provider", "rm", "canned"]).await,
+        "rumbo: the provider canned is not registered"
+    );
+
+    done(&home, &["system", "set", "default_provider="]).await;
+
+    assert_eq!(written(), "# mine\n");
+}
+
+#[tokio::test]
+async fn what_is_chosen_is_shown_and_set_from_the_command_line() {
+    let home = Home::new("");
+
+    assert_eq!(
+        done(&home, &["system", "set", "max_turns=9", "compact_at=70%"]).await,
+        "max_turns = 9; it applies to the runs that start from now on\n\
+         compact_at = 70%; it applies to the runs that start from now on"
+    );
+
+    refused(&home, &["system", "set", "max_turns=3", "compact_at=lots"]).await;
+
+    let shown = done(&home, &["system"]).await;
+
+    assert!(
+        shown.contains("max_turns         9          config.yaml"),
+        "{shown}"
+    );
+
+    // A front end is not started, since it needs the terminal.
+    done(
+        &home,
+        &[
+            "frontend",
+            "add",
+            "-config={\"theme\": \"dark\"}",
+            "mine",
+            "/mine",
+            "-x",
+        ],
+    )
+    .await;
+
+    done(&home, &["frontend", "set", "mine", "size=3", "theme="]).await;
+
+    assert_eq!(
+        done(&home, &["frontend", "show", "mine"]).await,
+        "mine: /mine -x\nconfiguration: {\"size\":3}"
+    );
+
+    assert_eq!(
+        done(&home, &["frontend", "list"]).await,
+        "mine   /mine -x\nplain  built in"
+    );
+
+    assert_eq!(
+        refused(&home, &["frontend", "set", "mine", "theme="]).await,
+        "rumbo: theme is not set for mine in config.yaml, so there is nothing to give back"
+    );
+
+    assert_eq!(
+        refused(&home, &["frontend", "rm", "plain"]).await,
+        "rumbo: the front end plain comes with rumbo, with nothing of yours to remove"
+    );
+
+    done(&home, &["system", "set", "frontend=mine"]).await;
+
+    let shown = done(&home, &["config"]).await;
+
+    for (title, row) in [("system", "frontend"), ("front ends", "mine")] {
+        let section = shown
+            .split("\n\n")
+            .find(|section| section.starts_with(title));
+
+        assert!(
+            section.is_some_and(|section| section.contains(row)),
+            "{shown}"
+        );
+    }
+
+    assert_eq!(
+        done(&home, &["frontend", "rm", "mine"]).await,
+        "removed the front end mine; rumbo still starts it, so choose another as frontend"
+    );
+
+    // Without what a command needs, it says what there is.
+    assert!(
+        refused(&home, &["frontend"])
+            .await
+            .starts_with("rumbo: usage:")
+    );
+}
+
+#[tokio::test]
+async fn extensions_are_added_set_and_removed_from_the_command_line() {
+    let home = Home::new("");
+    let command = the_extension_command();
+
+    // One that declares a tool of rumbo's is added only when it is said to
+    // take its place.
+    let mut add = vec!["extension", "add", "-config", "{\"guard\": true}", "one"];
+
+    add.extend(command.split(' '));
+
+    assert!(
+        refused(&home, &add)
+            .await
+            .contains("declares the tool \"bash\", which rumbo already has")
+    );
+
+    add.splice(2..2, ["-replaces", "bash"]);
+
+    assert_eq!(
+        done(&home, &add).await,
+        "added the extension one: the runs that start from now on have its tools: bash; its bash \
+         is in place of rumbo's"
+    );
+
+    // It does not start with either change alone, and does with both.
+    refused(&home, &["extension", "set", "one", "replaces="]).await;
+    refused(&home, &["extension", "set", "one", "guard="]).await;
+    done(&home, &["extension", "set", "one", "replaces=", "guard="]).await;
+
+    let shown = done(&home, &["extension", "show", "one"]).await;
+
+    assert!(shown.contains("configuration: (not set)"), "{shown}");
+    assert!(
+        shown.contains("commands, in a front end: /one-forget"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("remember  Does it."), "{shown}");
+
+    assert_eq!(
+        done(&home, &["extension", "list"]).await,
+        format!("one  {command}")
+    );
+
+    assert_eq!(
+        done(&home, &["extension", "rm", "one"]).await,
+        "removed the extension one; its tools are gone from the next run"
+    );
+}
+
 #[tokio::test]
 async fn what_is_wrong_is_said_before_anything_starts() {
     let home = Home::new(&with_canned("HOME"));

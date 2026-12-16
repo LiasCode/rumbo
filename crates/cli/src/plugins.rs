@@ -75,6 +75,26 @@ pub enum Kind {
     Extension,
 }
 
+impl Kind {
+    /// What a person calls one.
+    pub fn called(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Frontend => "front end",
+            Self::Extension => "extension",
+        }
+    }
+
+    /// The section of the configuration file they are in.
+    pub fn section(self) -> &'static str {
+        match self {
+            Self::Provider => "providers",
+            Self::Frontend => "frontends",
+            Self::Extension => "extensions",
+        }
+    }
+}
+
 /// The program of a kind called `name` that a plugin brings, after the name
 /// of the plugin, with its command as it is run where the plugin is, and the
 /// tools of rumbo's it replaces among those the user agreed to. The plugins

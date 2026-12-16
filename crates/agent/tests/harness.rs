@@ -238,25 +238,27 @@ impl Source for Configured {
 }
 
 impl Two {
-    fn changed(&self, change: &Change) -> Set {
+    fn changed(&self, changes: &[Change]) -> Set {
         let mut set = self.set.lock().unwrap().clone();
 
-        match change {
-            Change::Model(model) => set.model = model.clone().unwrap_or_default(),
+        for change in changes {
+            match change {
+                Change::Model(model) => set.model = model.clone().unwrap_or_default(),
 
-            Change::Field(name, value) => {
-                let mut own = set.own.take().unwrap_or_else(|| json!({}));
+                Change::Field(name, value) => {
+                    let mut own = set.own.take().unwrap_or_else(|| json!({}));
 
-                match value {
-                    Some(value) => own[name] = value.clone(),
-                    None => drop(own.as_object_mut().unwrap().shift_remove(name)),
+                    match value {
+                        Some(value) => own[name] = value.clone(),
+                        None => drop(own.as_object_mut().unwrap().shift_remove(name)),
+                    }
+
+                    set.config = Some(own.clone());
+                    set.own = Some(own);
                 }
 
-                set.config = Some(own.clone());
-                set.own = Some(own);
+                Change::Register { .. } => {}
             }
-
-            Change::Register(_) => {}
         }
 
         set
@@ -281,15 +283,15 @@ impl Configuration for Two {
     fn connect(
         &self,
         name: &str,
-        change: Option<&Change>,
+        changes: &[Change],
         _diagnostics: Diagnostics,
     ) -> Result<Arc<dyn Source>, String> {
-        let set = match change {
-            Some(Change::Register(command)) if command[0] == "/bin/none" => {
+        let set = match changes {
+            [Change::Register { command, .. }] if command[0] == "/bin/none" => {
                 return Err("there is no such program".to_string());
             }
-            Some(change) => self.changed(change),
-            None => self.provider(name)?,
+            [] => self.provider(name)?,
+            changes => self.changed(changes),
         };
 
         Ok(match set.config {
@@ -301,8 +303,8 @@ impl Configuration for Two {
         })
     }
 
-    fn keep(&self, _name: &str, change: &Change) -> Result<(), String> {
-        let changed = self.changed(change);
+    fn keep(&self, _name: &str, changes: &[Change]) -> Result<(), String> {
+        let changed = self.changed(changes);
 
         *self.set.lock().unwrap() = changed;
 

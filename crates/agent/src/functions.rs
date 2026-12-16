@@ -12,6 +12,7 @@ use crate::configuration::{Row, Section, written};
 use crate::harness::{Busy, Chosen, Harness, in_force};
 use crate::options::{self, configured, over, plain};
 use crate::processes;
+use crate::providers::models;
 use crate::skills;
 use crate::source::Source;
 
@@ -498,24 +499,42 @@ impl Harness {
 
             PROVIDER_RM => self.provider_remove(given.needed("provider"))?.into(),
             EXTENSIONS => self.list_extensions()?,
-            EXTENSION_SHOW => self.extension_show(given.needed("extension")).await?.into(),
+
+            EXTENSION_SHOW => self
+                .setup
+                .extension_show(given.needed("extension"))
+                .await?
+                .into(),
 
             EXTENSION_SET => self
-                .extension_set(given.needed("extension"), given.needed("change"))
+                .setup
+                .extension_set(
+                    given.needed("extension"),
+                    &[given.needed("change").to_string()],
+                )
                 .await?
                 .into(),
 
             EXTENSION_VALUES => self.extension_values(given.needed("extension"))?,
 
-            EXTENSION_ADD => self
-                .extension_add(
-                    given.needed("name"),
-                    given.needed("command"),
-                    given.get("config"),
-                    given.needed("replaces"),
-                )
-                .await?
-                .into(),
+            EXTENSION_ADD => {
+                let command = given.needed("command").split_whitespace();
+
+                let config = match given.get("config") {
+                    Some(config) => options::configuration(config)?,
+                    None => None,
+                };
+
+                self.setup
+                    .extension_add(
+                        given.needed("name"),
+                        command.map(str::to_string).collect(),
+                        config,
+                        given.needed("replaces"),
+                    )
+                    .await?
+                    .into()
+            }
 
             EXTENSION_RM => self
                 .configuration
@@ -944,14 +963,7 @@ impl Harness {
     async fn provider_models(&self, name: Option<&str>) -> Result<Answer, String> {
         let (name, source) = self.source(name)?;
         let set = self.configuration.provider(&name)?.model;
-        let offers = source.describe().await.map_err(words)?;
-
-        let models = match &offers.model {
-            Some(model) => takes(&*source, model)
-                .await
-                .map_err(|error| format!("the models of {name}: {error}"))?,
-            None => Vec::new(),
-        };
+        let models = models(&name, &*source).await?;
 
         if models.is_empty() {
             return Ok(format!(

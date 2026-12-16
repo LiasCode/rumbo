@@ -18,6 +18,7 @@ mod harness;
 pub mod options;
 mod processes;
 mod providers;
+mod setup;
 mod skills;
 mod source;
 mod table;
@@ -25,9 +26,10 @@ mod told;
 
 pub use configuration::{
     CONFIG_FILE, Change, CompactAt, Configuration, ExtensionChange, ExtensionSet, Limits, Row,
-    Section, Set,
+    Section, Set, written,
 };
 pub use harness::{Error, Settings, serve};
 pub use rumbo_extension::Program;
+pub use setup::Setup;
 pub use source::Source;
 pub use table::table;

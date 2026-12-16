@@ -39,7 +39,7 @@ impl Configuration for Only {
     fn connect(
         &self,
         name: &str,
-        _change: Option<&Change>,
+        _changes: &[Change],
         diagnostics: Diagnostics,
     ) -> Result<Arc<dyn Source>, String> {
         self.provider(name)?;

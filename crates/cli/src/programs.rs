@@ -73,15 +73,31 @@ pub fn own<'a>(config: &'a Config, kind: Kind, name: &str) -> Option<&'a Map<Str
     }
 }
 
-/// The name of the plugin that brings the program of a kind called `name`,
-/// also when the user registered one in its place.
+/// Whether the file has the program of a kind called `name`: one the user
+/// registered, or what they chose for one that is there anyway.
+pub fn in_file(config: &Config, kind: Kind, name: &str) -> bool {
+    match kind {
+        Kind::Provider => config.providers.contains_key(name),
+        Kind::Frontend => config.frontends.contains_key(name),
+        Kind::Extension => config.extensions.contains_key(name),
+    }
+}
+
+/// What brings the program of a kind called `name`, in words, also when the
+/// user registered one in its place: a plugin, or rumbo itself.
 pub fn bringer(
     config: &Config,
     home: &Home,
     kind: Kind,
     name: &str,
 ) -> Result<Option<String>, Error> {
-    Ok(plugins::brought(config, home, kind, name)?.map(|(plugin, _)| plugin))
+    if kind == Kind::Frontend && name == PLAIN {
+        return Ok(Some("rumbo".to_string()));
+    }
+
+    let brought = plugins::brought(config, home, kind, name)?;
+
+    Ok(brought.map(|(plugin, _)| format!("the plugin {plugin}")))
 }
 
 pub fn provider(config: &Config, home: &Home, name: &str) -> Result<Program, Error> {
@@ -175,11 +191,7 @@ fn started(
     name: &str,
     chosen: Chosen,
 ) -> Result<Program, Error> {
-    let (called, section) = match kind {
-        Kind::Provider => ("provider", "providers"),
-        Kind::Frontend => ("front end", "frontends"),
-        Kind::Extension => ("extension", "extensions"),
-    };
+    let (called, section) = (kind.called(), kind.section());
 
     let registered = chosen.is_some();
     let (command, set) = chosen.unwrap_or_default();

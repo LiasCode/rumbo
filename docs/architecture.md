@@ -207,9 +207,8 @@ is told without asking, and the summary of a conversation that got long.
 starts from what the session's entries add up to, with what it was asked
 added to them, or with the note that it goes on; the loop works on that with
 the provider, the tools, and what the extensions give it; and the run's
-ending is left in the session. It
-answers what the session holds, what was asked in its directory, and what
-the provider offers. A harness is given what the user chose
+ending is left in the session. It answers what the session holds, what was
+asked in its directory, and what the provider offers. A harness is given what the user chose
 (`configuration.rs`), with the providers there are as things that answer and
 can be described, by name (`source.rs`), so it does not know that a provider
 is a process, nor where anything chosen is kept. It asks each time, so what
@@ -231,16 +230,20 @@ the model is asked to summarize the conversation, through the same request
 as any other, and the summary takes its place, as an entry of the session.
 A person can ask for it, too.
 
-**Functions** (`functions.rs`, `providers.rs`, `extensions.rs`). What a person can ask of the
-harness itself, whatever the provider: how the session stands, to give it a
-title or make a branch of it, and to change its provider, its model, and its
-options. What is chosen is the session's, which keeps it, and applies to the
-runs that start after it: a run in progress ends with what it started with,
-also when its provider is not the session's any more. What is set for every
-session, the settings of rumbo itself and those of each provider and each
-extension, is shown and changed here, too. Only a provider knows its
+**Functions** (`functions.rs`). What a person can ask of the harness itself,
+whatever the provider: how the session stands, to give it a title or make a
+branch of it, and to change its provider, its model, and its options. What
+is chosen is the session's, which keeps it, and applies to the runs that
+start after it: a run in progress ends with what it started with, also when
+its provider is not the session's any more. What is set for every session is
+shown and changed here, too.
+
+**Setup** (`setup.rs`, `providers.rs`, `extensions.rs`). What is set for the
+providers and the extensions, shown and changed. Only a provider knows its
 settings, so it is started to say them, and a change is tried on it, or on
-the extension, before it is kept.
+the extension, before it is kept. It needs no session and no front end: the
+functions of the harness and the commands of the program are two ways to the
+same thing, and check and say the same.
 
 **Processes** (`processes.rs`). What the harness and the programs it
 started use of the machine, for a front end that shows several sessions to
@@ -262,11 +265,17 @@ under it is given what it needs, and reads nothing by itself.
 
 **Command line** (`args.rs`). What rumbo is asked to do: start a front end
 and be its host, or be the host of the front end that started it, in a new
-session or one that is continued.
+session or one that is continued; or one of the commands below.
 
 **Sessions** (`sessions.rs`). The stored sessions, listed for a person or
 for a front end, renamed, and deleted. A harness is one session and does
 nothing with the others, so this is the program's.
+
+**Commands** (`commands.rs`, `frontends.rs`). What is chosen, shown and
+changed from a terminal, with no session: rumbo's own settings, and the
+providers, the front ends, and the extensions. The harness does it for the
+providers and the extensions. A front end needs the terminal to start, so it
+is the one whose changes are kept without being tried.
 
 **What the user chose** (`home.rs`, `config.rs`, `system.rs`, `chosen.rs`).
 One file, in rumbo's one directory, that holds what somebody set and nothing
@@ -275,15 +284,15 @@ way. It is read again whenever something in it is needed. A key rumbo does
 not know is refused, so that a misspelled one is not ignored.
 
 **Changing it** (`edit.rs`). The file is the user's, who writes in it by
-hand, so rumbo changes one value of its text and leaves the rest, comments
-included, as it was. What comes out is read again before it is kept: if it
+hand, so rumbo changes only the values of its text it is asked to and leaves
+the rest, comments included, as it was. What comes out is read again before it is kept: if it
 does not say exactly what was meant, the file is left alone and the person
 is told.
 
 **Programs and plugins** (`programs.rs`, `plugins.rs`). A provider, a front
-end, and an extension are programs rumbo starts, found by name: the one the user
-registered with its command, or the one a plugin brings, with what the user
-chose for it over what it comes with. A plugin is a directory whose manifest
+end, and an extension are programs rumbo starts, found by name: the one the
+user registered with its command, or the one a plugin brings, with what the
+user chose for it over what it comes with. A plugin is a directory whose manifest
 says the programs it brings; it can bring skills, too.
 
 **Start** (`start.rs`). What a start uses: the session it

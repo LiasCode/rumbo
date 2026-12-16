@@ -45,8 +45,8 @@ what it declares, and the host asks it for nothing else.
 
 `name` is what the user registered the extension as, which a front end
 names its commands after. `config` is what the user chose for the extension
-(`extension-set` in a front end, or its `config` in rumbo's `config.yaml`),
-as JSON. Its meaning is the extension's own. Credentials should not be in it: read them from the
+(`rumbo extension set`, `extension-set` in a front end, or its `config` in
+rumbo's `config.yaml`), as JSON. Its meaning is the extension's own. Credentials should not be in it: read them from the
 environment or from the extension's own storage. An extension that cannot
 work with what it was given answers with an error, and the host does not
 keep the change that caused it.

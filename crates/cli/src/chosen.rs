@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,14 +16,11 @@ use crate::plugins::{self, Kind};
 use crate::programs::{self, Program};
 use crate::system;
 
-/// The sections of the file the providers and the extensions are in, and
-/// what they hold of each.
-const PROVIDERS: &str = "providers";
-const EXTENSIONS: &str = "extensions";
+/// What the file holds of a program.
 const COMMAND: &str = "command";
 const MODEL: &str = "model";
 const REPLACES: &str = "replaces";
-const CONFIG: &str = "config";
+pub const CONFIG: &str = "config";
 
 /// What the user chose, for the harness. The file is read each time, so
 /// what is changed in it, by rumbo or by hand, applies from then on.
@@ -59,12 +55,12 @@ impl Configuration for Chosen {
     fn connect(
         &self,
         name: &str,
-        change: Option<&Change>,
+        changes: &[Change],
         diagnostics: Diagnostics,
     ) -> Result<Arc<dyn Source>, String> {
         let mut config = self.read()?;
 
-        if let Some(change) = change {
+        for change in changes {
             apply(&mut config, name, change).map_err(words)?;
         }
 
@@ -77,64 +73,39 @@ impl Configuration for Chosen {
         )))
     }
 
-    fn keep(&self, name: &str, change: &Change) -> Result<(), String> {
-        let at = [PROVIDERS, name];
+    fn keep(&self, name: &str, changes: &[Change]) -> Result<(), String> {
+        let at = [Kind::Provider.section(), name];
 
-        let edit = match change {
-            Change::Register(command) => kept(&at, &[COMMAND], Some(command.clone().into())),
+        let edit = |change: &Change| match change {
+            Change::Register { command, config } => {
+                Edit::put(&at, registered(command, &[], config.as_ref()))
+            }
             Change::Model(model) => kept(&at, &[MODEL], model.clone().map(Value::from)),
             Change::Field(field, value) => kept(&at, &[CONFIG, field], value.clone()),
         };
 
         edit::change(&self.home.config, |config| {
-            if let Change::Register(_) = change {
-                registrable(&config.providers, PROVIDER, name)?;
+            if let [Change::Register { .. }] = changes {
+                registrable(config, Kind::Provider, name)?;
             }
 
-            Ok(edit)
+            Ok(changes.iter().map(edit).collect())
         })
         .map_err(words)
     }
 
     fn remove(&self, name: &str) -> Result<String, String> {
-        let mut said = String::new();
-
-        edit::change(&self.home.config, |config| {
-            let brought = programs::bringer(config, &self.home, Kind::Provider, name)?;
-
-            if !config.providers.contains_key(name) {
-                return Err(nothing_to_remove(PROVIDER, name, brought));
-            }
-
-            let still = brought.is_none() && system::starts_with(config, name);
-
-            said = removed(PROVIDER, name, brought);
-
-            if still {
-                said.push_str(
-                    "; a new session still starts with it, so choose another as default_provider",
-                );
-            }
-
-            Ok(Edit::take(&[PROVIDERS, name]))
-        })
-        .map_err(words)?;
-
-        Ok(said)
+        self.take_out(Kind::Provider, name)
     }
 
     fn extensions(&self) -> Result<Vec<(String, String)>, String> {
         self.listed(Kind::Extension)
     }
 
-    fn extension(
-        &self,
-        name: &str,
-        change: Option<&ExtensionChange>,
-    ) -> Result<ExtensionSet, String> {
+    fn extension(&self, name: &str, changes: &[ExtensionChange]) -> Result<ExtensionSet, String> {
         let mut config = self.read()?;
 
-        if let Some(change) = change {
+        for change in changes {
             apply_to_extension(&mut config, name, change).map_err(words)?;
         }
 
@@ -156,29 +127,15 @@ impl Configuration for Chosen {
         })
     }
 
-    fn keep_extension(&self, name: &str, change: &ExtensionChange) -> Result<(), String> {
-        let at = [EXTENSIONS, name];
+    fn keep_extension(&self, name: &str, changes: &[ExtensionChange]) -> Result<(), String> {
+        let at = [Kind::Extension.section(), name];
 
-        let edit = match change {
+        let edit = |change: &ExtensionChange| match change {
             ExtensionChange::Register {
                 command,
                 config,
                 replaces,
-            } => {
-                let mut registered = Map::new();
-
-                registered.insert(COMMAND.to_string(), command.clone().into());
-
-                if !replaces.is_empty() {
-                    registered.insert(REPLACES.to_string(), replaces.clone().into());
-                }
-
-                if let Some(config) = config {
-                    registered.insert(CONFIG.to_string(), config.clone());
-                }
-
-                Edit::put(&at, Value::Object(registered))
-            }
+            } => Edit::put(&at, registered(command, replaces, config.as_ref())),
 
             ExtensionChange::Replaces(tools) => {
                 let tools = Some(tools.clone()).filter(|tools| !tools.is_empty());
@@ -190,38 +147,17 @@ impl Configuration for Chosen {
         };
 
         edit::change(&self.home.config, |config| {
-            if let ExtensionChange::Register { .. } = change {
-                registrable(&config.extensions, EXTENSION, name)?;
+            if let [ExtensionChange::Register { .. }] = changes {
+                registrable(config, Kind::Extension, name)?;
             }
 
-            Ok(edit)
+            Ok(changes.iter().map(edit).collect())
         })
         .map_err(words)
     }
 
     fn remove_extension(&self, name: &str) -> Result<String, String> {
-        let mut said = String::new();
-
-        edit::change(&self.home.config, |config| {
-            let brought = programs::bringer(config, &self.home, Kind::Extension, name)?;
-
-            if !config.extensions.contains_key(name) {
-                return Err(nothing_to_remove(EXTENSION, name, brought));
-            }
-
-            let gone = brought.is_none();
-
-            said = removed(EXTENSION, name, brought);
-
-            if gone {
-                said.push_str("; its tools are gone from the next run");
-            }
-
-            Ok(Edit::take(&[EXTENSIONS, name]))
-        })
-        .map_err(words)?;
-
-        Ok(said)
+        self.take_out(Kind::Extension, name)
     }
 
     fn limits(&self) -> Result<Limits, String> {
@@ -233,7 +169,7 @@ impl Configuration for Chosen {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<String, String> {
-        system::change(&self.home, name, value).map_err(words)
+        system::change(&self.home, &[(name, value)]).map_err(words)
     }
 
     fn settings(&self) -> Result<Vec<Listing>, String> {
@@ -282,13 +218,56 @@ impl Configuration for Chosen {
 }
 
 impl Chosen {
-    fn read(&self) -> Result<Config, String> {
+    pub fn read(&self) -> Result<Config, String> {
         Config::read(&self.home.config).map_err(words)
+    }
+
+    /// Takes out of the file what the user chose for the program of a kind
+    /// called `name`, and says what that leaves.
+    pub fn take_out(&self, kind: Kind, name: &str) -> Result<String, String> {
+        let called = kind.called();
+        let mut said = String::new();
+
+        edit::change(&self.home.config, |config| {
+            let bringer = programs::bringer(config, &self.home, kind, name)?;
+
+            if !programs::in_file(config, kind, name) {
+                return Err(Error::said(match bringer {
+                    Some(bringer) => format!(
+                        "the {called} {name} comes with {bringer}, with nothing of yours to remove"
+                    ),
+                    None => format!("the {called} {name} is not registered"),
+                }));
+            }
+
+            said = match bringer {
+                Some(bringer) => format!(
+                    "removed what was yours of the {called} {name}, which is as {bringer} brings \
+                     it again"
+                ),
+
+                None => {
+                    let left = match kind {
+                        Kind::Extension => Some("its tools are gone from the next run"),
+                        _ => system::left_with(config, kind, name),
+                    };
+
+                    let left = left.map(|left| format!("; {left}")).unwrap_or_default();
+
+                    format!("removed the {called} {name}{left}")
+                }
+            };
+
+            Ok(vec![Edit::take(&[kind.section(), name])])
+        })
+        .map_err(words)?;
+
+        Ok(said)
     }
 
     /// The names of the programs of a kind, each with how it is started. One
     /// that cannot be is listed, too, with why.
-    fn listed(&self, kind: Kind) -> Result<Vec<(String, String)>, String> {
+    pub fn listed(&self, kind: Kind) -> Result<Vec<(String, String)>, String> {
         let config = self.read()?;
         let names = programs::names(&config, &self.home, kind).map_err(words)?;
 
@@ -353,8 +332,8 @@ impl Chosen {
 
 /// Makes a change of a provider in what was read of the file.
 fn apply(config: &mut Config, name: &str, change: &Change) -> Result<(), Error> {
-    if let Change::Register(_) = change {
-        registrable(&config.providers, PROVIDER, name)?;
+    if let Change::Register { .. } = change {
+        registrable(config, Kind::Provider, name)?;
     }
 
     let chosen = config
@@ -364,7 +343,11 @@ fn apply(config: &mut Config, name: &str, change: &Change) -> Result<(), Error> 
         .get_or_insert_default();
 
     match change {
-        Change::Register(command) => chosen.command = Some(command.clone()),
+        Change::Register { command, config } => {
+            chosen.command = Some(command.clone());
+            chosen.config = config.as_ref().and_then(Value::as_object).cloned();
+        }
+
         Change::Model(model) => chosen.model = model.clone().map(Text),
 
         Change::Field(field, value) => set(&mut chosen.config, field, value.as_ref()),
@@ -380,7 +363,7 @@ fn apply_to_extension(
     change: &ExtensionChange,
 ) -> Result<(), Error> {
     if let ExtensionChange::Register { .. } = change {
-        registrable(&config.extensions, EXTENSION, name)?;
+        registrable(config, Kind::Extension, name)?;
     }
 
     let chosen = config
@@ -417,9 +400,26 @@ fn set(config: &mut Option<Map<String, Value>>, field: &str, value: Option<&Valu
     };
 }
 
+/// A program as the file holds one the user registers.
+pub fn registered(command: &[String], replaces: &[String], config: Option<&Value>) -> Value {
+    let mut registered = Map::new();
+
+    registered.insert(COMMAND.to_string(), command.into());
+
+    if !replaces.is_empty() {
+        registered.insert(REPLACES.to_string(), replaces.into());
+    }
+
+    if let Some(config) = config {
+        registered.insert(CONFIG.to_string(), config.clone());
+    }
+
+    Value::Object(registered)
+}
+
 /// The change of the file that keeps `value` under `keys` of the program
 /// at `at`, or takes out what is there.
-fn kept(at: &[&str], keys: &[&str], value: Option<Value>) -> Edit {
+pub fn kept(at: &[&str], keys: &[&str], value: Option<Value>) -> Edit {
     let keys = [at, keys].concat();
 
     match value {
@@ -428,37 +428,10 @@ fn kept(at: &[&str], keys: &[&str], value: Option<Value>) -> Edit {
     }
 }
 
-/// What a person calls each kind of program that can be registered.
-const PROVIDER: &str = "provider";
-const EXTENSION: &str = "extension";
-
-/// Why nothing of the program `name` can be taken out of the file.
-fn nothing_to_remove(called: &str, name: &str, brought: Option<String>) -> Error {
-    Error::said(match brought {
-        Some(plugin) => format!(
-            "the {called} {name} comes with the {}, with nothing of yours to remove",
-            from_plugin(&plugin)
-        ),
-        None => format!("the {called} {name} is not registered"),
-    })
-}
-
-/// What taking the program `name` out of the file leaves.
-fn removed(called: &str, name: &str, brought: Option<String>) -> String {
-    match brought {
-        Some(plugin) => format!(
-            "removed what was yours of the {called} {name}, which is as the {} brings it again",
-            from_plugin(&plugin)
-        ),
-        None => format!("removed the {called} {name}"),
-    }
-}
-
-/// Checks that a program can be registered as `name` among those `there`.
-/// One that is already in the file keeps what was chosen for it: it is
-/// taken out first.
-fn registrable<T>(there: &BTreeMap<String, T>, called: &str, name: &str) -> Result<(), Error> {
-    if name.contains(|each: char| each == '/' || each.is_whitespace()) {
+/// Checks that a program of a kind can be registered as `name`. One that is
+/// already in the file keeps what was chosen for it: it is taken out first.
+pub fn registrable(config: &Config, kind: Kind, name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.contains(|each: char| each == '/' || each.is_whitespace()) {
         return Err(Error::said("a name is one word without \"/\""));
     }
 
@@ -467,7 +440,7 @@ fn registrable<T>(there: &BTreeMap<String, T>, called: &str, name: &str) -> Resu
         each.is_ascii_lowercase() || each.is_ascii_digit() || each == '_' || each == '-'
     };
 
-    if called == EXTENSION
+    if kind == Kind::Extension
         && !(name.starts_with(|first: char| first.is_ascii_lowercase())
             && name.chars().all(letters))
     {
@@ -477,9 +450,10 @@ fn registrable<T>(there: &BTreeMap<String, T>, called: &str, name: &str) -> Resu
         )));
     }
 
-    if there.contains_key(name) {
+    if programs::in_file(config, kind, name) {
         return Err(Error::said(format!(
-            "{CONFIG_FILE} already has the {called} {name}; remove it first, or use another name"
+            "{CONFIG_FILE} already has the {} {name}; remove it first, or use another name",
+            kind.called()
         )));
     }
 
@@ -487,7 +461,7 @@ fn registrable<T>(there: &BTreeMap<String, T>, called: &str, name: &str) -> Resu
 }
 
 /// How a program is started, in words.
-fn started(program: &Program) -> String {
+pub fn started(program: &Program) -> String {
     let command = program.command.join(" ");
 
     match &program.plugin {
@@ -497,7 +471,7 @@ fn started(program: &Program) -> String {
     }
 }
 
-fn from_plugin(name: &str) -> String {
+pub fn from_plugin(name: &str) -> String {
     format!("plugin {name}")
 }
 

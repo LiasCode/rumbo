@@ -31,19 +31,20 @@ pub trait Configuration: Send + Sync {
     /// What is set for the provider `name`.
     fn provider(&self, name: &str) -> Result<Set, String>;
 
-    /// The provider `name`, whose diagnostics go to `diagnostics`. With a
-    /// change, it is the provider as it would be with it, to see that it
-    /// works before the change is kept. It does not have to start before
+    /// The provider `name`, whose diagnostics go to `diagnostics`. With
+    /// changes, it is the provider as it would be with them, to see that it
+    /// works before they are kept. It does not have to start before
     /// something is asked of it.
     fn connect(
         &self,
         name: &str,
-        change: Option<&Change>,
+        changes: &[Change],
         diagnostics: Diagnostics,
     ) -> Result<Arc<dyn Source>, String>;
 
-    /// Keeps a change of what is set for the provider `name`.
-    fn keep(&self, _name: &str, _change: &Change) -> Result<(), String> {
+    /// Keeps changes of what is set for the provider `name`, all of them or
+    /// none.
+    fn keep(&self, _name: &str, _changes: &[Change]) -> Result<(), String> {
         Err(NOTHING_KEPT.to_string())
     }
 
@@ -59,18 +60,15 @@ pub trait Configuration: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// What is set for the extension `name`. With a change, it is as it
-    /// would be with it, to see that it works before the change is kept.
-    fn extension(
-        &self,
-        name: &str,
-        _change: Option<&ExtensionChange>,
-    ) -> Result<ExtensionSet, String> {
+    /// What is set for the extension `name`. With changes, it is as it
+    /// would be with them, to see that it works before they are kept.
+    fn extension(&self, name: &str, _changes: &[ExtensionChange]) -> Result<ExtensionSet, String> {
         Err(format!("there is no extension {name}"))
     }
 
-    /// Keeps a change of what is set for the extension `name`.
-    fn keep_extension(&self, _name: &str, _change: &ExtensionChange) -> Result<(), String> {
+    /// Keeps changes of what is set for the extension `name`, all of them or
+    /// none.
+    fn keep_extension(&self, _name: &str, _changes: &[ExtensionChange]) -> Result<(), String> {
         Err(NOTHING_KEPT.to_string())
     }
 
@@ -132,8 +130,12 @@ pub struct Set {
 /// A change of what is set for a provider.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// Registers it, with the command that starts it.
-    Register(Vec<String>),
+    /// Registers it.
+    Register {
+        command: Vec<String>,
+        /// Its configuration, as an object, when it has any.
+        config: Option<Value>,
+    },
     /// Sets the model a new session starts with, or takes it out.
     Model(Option<String>),
     /// Sets a field of its configuration, or takes it out.
@@ -262,7 +264,7 @@ impl Row {
 
 /// The sections as text, with the values and where they come from under
 /// each other.
-pub(crate) fn written(sections: &[Section]) -> String {
+pub fn written(sections: &[Section]) -> String {
     let name = |row: &Row| format!("{}{}", if row.nested { "    " } else { "  " }, row.name);
     let rows = || sections.iter().flat_map(|section| &section.rows);
 

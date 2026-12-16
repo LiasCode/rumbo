@@ -4,19 +4,17 @@
 //! and tried before it is kept. It is tried with all the others, since what
 //! one declares cannot be what another does.
 
-use std::sync::Arc;
-
 use rumbo_core::ToolDef;
-use rumbo_extension::{Extensions, Program};
+use rumbo_extension::Extensions;
 use rumbo_frontend::{ExtensionOffer, Item, SOURCE_EXTENSION};
-use rumbo_provider::Choice;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::configuration::{CONFIG_FILE, ExtensionChange};
+use crate::configuration::{CONFIG_FILE, ExtensionChange, ExtensionSet};
 use crate::functions::{Answer, item, marked, words};
 use crate::harness::{Busy, Harness};
-use crate::options::{self, shown};
-use crate::providers::{field, nothing_to_give_back};
+use crate::options::{self, nothing_to_give_back, shown};
+use crate::providers::field;
+use crate::setup::Setup;
 use crate::table::table;
 
 /// The tools of rumbo's an extension takes the place of. It is set as a
@@ -32,79 +30,13 @@ struct Tried {
     commands: Vec<String>,
 }
 
-impl Harness {
-    /// The extensions there are, as they are started.
-    pub(crate) fn programs(&self) -> Result<Vec<Program>, String> {
-        self.configuration
-            .extensions()?
-            .into_iter()
-            .map(|(name, _)| Ok(self.configuration.extension(&name, None)?.program))
-            .collect()
-    }
-
-    /// The functions of the extensions, which are started to say them, as a
-    /// run starts them. When they do not all start the person is told why,
-    /// and the rest of what there is to choose is told all the same.
-    pub(crate) async fn extension_functions(&self) -> Vec<ExtensionOffer> {
-        let starting = async {
-            let programs = self.programs()?;
-            let names: Vec<String> = programs.iter().map(|each| each.name.clone()).collect();
-
-            // A run in progress goes on with those it started with.
-            let started = if self.busy() == Some(Busy::Run) {
-                self.extensions.start_missing(&programs).await
-            } else {
-                self.extensions.start(programs, self.own()).await.map(drop)
-            };
-
-            started.map(|()| names).map_err(words)
-        };
-
-        let names = match starting.await {
-            Ok(names) => names,
-            Err(why) => {
-                self.handle.log(
-                    SOURCE_EXTENSION,
-                    &format!("extensions: their functions are not offered: {why}"),
-                );
-
-                return Vec::new();
-            }
-        };
-
-        self.extensions
-            .functions()
-            .into_iter()
-            .filter(|(name, _)| names.contains(name))
-            .map(|(name, functions)| ExtensionOffer { name, functions })
-            .collect()
-    }
-
-    pub(crate) fn list_extensions(&self) -> Result<Answer, String> {
-        let values: Vec<Item> = self
-            .configuration
-            .extensions()?
-            .into_iter()
-            .map(|(name, about)| item(name, "", about))
-            .collect();
-
-        if values.is_empty() {
-            return Ok(
-                "there are no extensions yet; register one to give the model tools"
-                    .to_string()
-                    .into(),
-            );
-        }
-
-        Ok(values.into())
-    }
-
+impl Setup {
     /// Starts an extension with the others and says how it is started, what
     /// is set for it, and what it gives, with what declaring its tools adds
     /// to every request.
-    pub(crate) async fn extension_show(&self, name: &str) -> Result<String, String> {
-        let set = self.configuration.extension(name, None)?;
-        let mut said = self.extension_tried(name, None).await?;
+    pub async fn extension_show(&self, name: &str) -> Result<String, String> {
+        let set = self.configuration.extension(name, &[])?;
+        let mut said = self.extension_tried(name, &[]).await?;
         let mut lines = vec![format!("{name}: {}", set.started)];
 
         match &set.program.config {
@@ -157,84 +89,226 @@ impl Harness {
         Ok(lines.join("\n"))
     }
 
-    /// Changes a setting of an extension, once it started with the change.
-    pub(crate) async fn extension_set(&self, name: &str, change: &str) -> Result<String, String> {
-        let _one = self.setting.lock().await;
+    /// Changes settings of an extension, each change written `name=value`,
+    /// where an empty value gives one back to its default, once it started
+    /// with them.
+    pub async fn extension_set(&self, name: &str, written: &[String]) -> Result<String, String> {
+        let _one = self.changing.lock().await;
 
-        let (setting, written) = options::change(change)?;
-        let set = self.configuration.extension(name, None)?;
+        let set = self.configuration.extension(name, &[])?;
 
-        let (change, said) = match (setting, written) {
-            (REPLACES, "") if set.own_replaces.is_empty() => {
-                return Err(format!(
-                    "{name} replaces nothing in {CONFIG_FILE}, so there is nothing to give back"
-                ));
-            }
+        let (changes, said): (Vec<ExtensionChange>, Vec<String>) = options::changes(written)?
+            .into_iter()
+            .map(|(setting, written)| change(name, &set, setting, written))
+            .collect::<Result<_, _>>()?;
 
-            (REPLACES, "") => (
-                ExtensionChange::Replaces(Vec::new()),
-                format!("{REPLACES}: taken out; rumbo's own tools are the model's again"),
-            ),
+        self.extension_tried(name, &changes).await.map_err(|why| {
+            format!("{name} did not start with that, so nothing was changed: {why}")
+        })?;
 
-            (REPLACES, written) => {
-                let replaces = replacing(written);
+        self.configuration.keep_extension(name, &changes)?;
 
-                let said = format!(
-                    "{REPLACES} = {}; they are in place of rumbo's own",
-                    replaces.join(", ")
+        Ok(format!(
+            "{}\nkept in {CONFIG_FILE}; it applies to the runs that start from now on",
+            said.join("\n")
+        ))
+    }
+
+    /// Registers an extension, once it started with the others, and says
+    /// what it gives. Its configuration is an object, and `replaces` the
+    /// tools of rumbo's it takes the place of, separated by commas.
+    pub async fn extension_add(
+        &self,
+        name: &str,
+        command: Vec<String>,
+        config: Option<Value>,
+        replaces: &str,
+    ) -> Result<String, String> {
+        let _one = self.changing.lock().await;
+
+        let replaces = replacing(replaces);
+
+        let changes = [ExtensionChange::Register {
+            command,
+            config,
+            replaces: replaces.clone(),
+        }];
+
+        let said = self
+            .extension_tried(name, &changes)
+            .await
+            .map_err(|why| format!("the extension {name} was not registered: {why}"))?;
+
+        self.configuration.keep_extension(name, &changes)?;
+
+        Ok(format!(
+            "added the extension {name}: {}",
+            said.gives(&replaces)
+        ))
+    }
+
+    /// Starts the extension `name`, as it would be with `changes`, with the
+    /// others, in processes of their own, and stops them. It is the test
+    /// that it starts, and that what it declares can be given to the model
+    /// with what the rest declare.
+    async fn extension_tried(
+        &self,
+        name: &str,
+        changes: &[ExtensionChange],
+    ) -> Result<Tried, String> {
+        let mut programs = self.extensions()?;
+
+        programs.retain(|program| program.name != name);
+        programs.push(self.configuration.extension(name, changes)?.program);
+
+        let trying = Extensions::new(self.extension_says.clone(), str::to_string);
+
+        let started = trying.start(programs, self.own()).await.map(drop);
+        let (tools, mut sections) = trying.declared(name);
+        let functions = trying.functions();
+
+        trying.close().await;
+        started.map_err(words)?;
+        sections.sort();
+
+        let commands = functions
+            .iter()
+            .filter(|(extension, _)| extension == name)
+            .flat_map(|(_, functions)| functions)
+            .map(|function| format!("/{name}-{}", function.name))
+            .collect();
+
+        Ok(Tried {
+            tools,
+            sections,
+            commands,
+        })
+    }
+}
+
+/// Reads a change of the setting `setting` of an extension for which `set`
+/// is set, with what it did in words.
+fn change(
+    name: &str,
+    set: &ExtensionSet,
+    setting: &str,
+    written: &str,
+) -> Result<(ExtensionChange, String), String> {
+    Ok(match (setting, written) {
+        (REPLACES, "") if set.own_replaces.is_empty() => {
+            return Err(format!(
+                "{name} replaces nothing in {CONFIG_FILE}, so there is nothing to give back"
+            ));
+        }
+
+        (REPLACES, "") => (
+            ExtensionChange::Replaces(Vec::new()),
+            format!("{REPLACES}: taken out; rumbo's own tools are the model's again"),
+        ),
+
+        (REPLACES, written) => {
+            let replaces = replacing(written);
+
+            let said = format!(
+                "{REPLACES} = {}; they are in place of rumbo's own",
+                replaces.join(", ")
+            );
+
+            (ExtensionChange::Replaces(replaces), said)
+        }
+
+        (_, "") if field(set.own.as_ref(), setting).is_none() => {
+            return Err(nothing_to_give_back(
+                name,
+                setting,
+                set.program.config.as_ref(),
+                set.origin.as_deref(),
+            ));
+        }
+
+        (_, "") => (
+            ExtensionChange::Field(setting.to_string(), None),
+            format!("{setting}: given back to its default"),
+        ),
+
+        (_, written) => {
+            let value = options::undescribed(setting, written)?;
+            let said = format!("{setting} = {}", shown(&value));
+
+            (
+                ExtensionChange::Field(setting.to_string(), Some(value)),
+                said,
+            )
+        }
+    })
+}
+
+impl Harness {
+    /// The functions of the extensions, which are started to say them, as a
+    /// run starts them. When they do not all start the person is told why,
+    /// and the rest of what there is to choose is told all the same.
+    pub(crate) async fn extension_functions(&self) -> Vec<ExtensionOffer> {
+        let starting = async {
+            let programs = self.setup.extensions()?;
+            let names: Vec<String> = programs.iter().map(|each| each.name.clone()).collect();
+
+            // A run in progress goes on with those it started with.
+            let started = if self.busy() == Some(Busy::Run) {
+                self.extensions.start_missing(&programs).await
+            } else {
+                self.extensions
+                    .start(programs, self.setup.own())
+                    .await
+                    .map(drop)
+            };
+
+            started.map(|()| names).map_err(words)
+        };
+
+        let names = match starting.await {
+            Ok(names) => names,
+            Err(why) => {
+                self.handle.log(
+                    SOURCE_EXTENSION,
+                    &format!("extensions: their functions are not offered: {why}"),
                 );
 
-                (ExtensionChange::Replaces(replaces), said)
-            }
-
-            (_, "") if field(set.own.as_ref(), setting).is_none() => {
-                return Err(nothing_to_give_back(
-                    name,
-                    setting,
-                    set.program.config.as_ref(),
-                    set.origin.as_deref(),
-                ));
-            }
-
-            (_, "") => (
-                ExtensionChange::Field(setting.to_string(), None),
-                format!("{setting}: given back to its default"),
-            ),
-
-            (_, written) => {
-                let any = Choice {
-                    name: setting.to_string(),
-                    ..Choice::default()
-                };
-
-                let value = options::value(&any, written)?;
-                let said = format!("{setting} = {}", shown(&value));
-
-                (
-                    ExtensionChange::Field(setting.to_string(), Some(value)),
-                    said,
-                )
+                return Vec::new();
             }
         };
 
-        self.extension_tried(name, Some(&change))
-            .await
-            .map_err(|why| {
-                format!("{name} did not start with that, so nothing was changed: {why}")
-            })?;
+        self.extensions
+            .functions()
+            .into_iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, functions)| ExtensionOffer { name, functions })
+            .collect()
+    }
 
-        self.configuration.keep_extension(name, &change)?;
+    pub(crate) fn list_extensions(&self) -> Result<Answer, String> {
+        let values: Vec<Item> = self
+            .configuration
+            .extensions()?
+            .into_iter()
+            .map(|(name, about)| item(name, "", about))
+            .collect();
 
-        Ok(format!(
-            "{said}\nkept in {CONFIG_FILE}; it applies to the runs that start from now on"
-        ))
+        if values.is_empty() {
+            return Ok(
+                "there are no extensions yet; register one to give the model tools"
+                    .to_string()
+                    .into(),
+            );
+        }
+
+        Ok(values.into())
     }
 
     /// Lists the changes `extension-set` takes for an extension: the fields
     /// set for it, and the tools it can replace. One not set yet is typed by
     /// its name, since an extension does not describe them.
     pub(crate) fn extension_values(&self, name: &str) -> Result<Answer, String> {
-        let set = self.configuration.extension(name, None)?;
+        let set = self.configuration.extension(name, &[])?;
 
         let mut values: Vec<Item> = set
             .own
@@ -250,6 +324,7 @@ impl Harness {
             .collect();
 
         let own: Vec<String> = self
+            .setup
             .own()
             .tools
             .iter()
@@ -273,92 +348,6 @@ impl Harness {
         values.push(item(format!("{REPLACES}="), "", about));
 
         Ok(values.into())
-    }
-
-    /// Registers an extension, once it started with the others, and says
-    /// what it gives.
-    pub(crate) async fn extension_add(
-        &self,
-        name: &str,
-        command: &str,
-        config: Option<&str>,
-        replaces: &str,
-    ) -> Result<String, String> {
-        let _one = self.setting.lock().await;
-
-        let config = config
-            .map(|written| {
-                serde_json::from_str::<Map<String, Value>>(written)
-                    .map_err(|error| format!("its configuration is not a JSON object: {error}"))
-            })
-            .transpose()?;
-
-        let replaces = replacing(replaces);
-
-        let change = ExtensionChange::Register {
-            command: command.split_whitespace().map(str::to_string).collect(),
-            config: config
-                .filter(|config| !config.is_empty())
-                .map(Value::Object),
-            replaces: replaces.clone(),
-        };
-
-        let said = self
-            .extension_tried(name, Some(&change))
-            .await
-            .map_err(|why| format!("the extension {name} was not registered: {why}"))?;
-
-        self.configuration.keep_extension(name, &change)?;
-
-        Ok(format!(
-            "added the extension {name}: {}",
-            said.gives(&replaces)
-        ))
-    }
-
-    /// Starts the extension `name`, as it would be with a change, with the
-    /// others, in processes of their own, and stops them. It is the test
-    /// that it starts, and that what it declares can be given to the model
-    /// with what the rest declare.
-    async fn extension_tried(
-        &self,
-        name: &str,
-        change: Option<&ExtensionChange>,
-    ) -> Result<Tried, String> {
-        let mut programs = self.programs()?;
-
-        programs.retain(|program| program.name != name);
-        programs.push(self.configuration.extension(name, change)?.program);
-
-        let handle = self.handle.clone();
-
-        let trying = Extensions::new(
-            Arc::new(move |name: &str, line: &str| {
-                handle.log(SOURCE_EXTENSION, &format!("{name}: {line}"));
-            }),
-            str::to_string,
-        );
-
-        let started = trying.start(programs, self.own()).await.map(drop);
-        let (tools, mut sections) = trying.declared(name);
-        let functions = trying.functions();
-
-        trying.close().await;
-        started.map_err(words)?;
-        sections.sort();
-
-        let commands = functions
-            .iter()
-            .filter(|(extension, _)| extension == name)
-            .flat_map(|(_, functions)| functions)
-            .map(|function| format!("/{name}-{}", function.name))
-            .collect();
-
-        Ok(Tried {
-            tools,
-            sections,
-            commands,
-        })
     }
 }
 
