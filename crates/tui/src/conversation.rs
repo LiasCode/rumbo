@@ -6,7 +6,8 @@ use rumbo_client::subject;
 use serde_json::Value;
 
 use crate::markdown::{Markdown, Shown};
-use crate::text::{Line, Style, clean, hung};
+use crate::text::{Line, Style, clean};
+use crate::transcript::{Piece, Transcript};
 
 /// How much of what a tool returned is shown. The model has all of it, and
 /// so does the session.
@@ -43,9 +44,8 @@ struct Call {
 
 #[derive(Debug, Default)]
 pub(crate) struct Conversation {
-    /// The columns a line can take.
-    pub width: usize,
-    done: Vec<Line>,
+    /// What is finished.
+    pub written: Transcript,
     last: Last,
     markdown: Markdown,
     /// What the model wrote of the line it is writing.
@@ -60,14 +60,16 @@ pub(crate) struct Conversation {
 impl Conversation {
     pub fn new(width: usize) -> Self {
         Self {
-            width,
+            written: Transcript::new(width),
             ..Self::default()
         }
     }
 
-    /// What is finished since the last time, to be written once.
-    pub fn done(&mut self) -> Vec<Line> {
-        std::mem::take(&mut self.done)
+    /// The part in view when there is room for `height` rows.
+    pub fn view(&mut self, height: usize) -> Vec<Line> {
+        let unfinished = self.unfinished();
+
+        self.written.view(&unfinished, height)
     }
 
     /// What the conversation is, which everything else is set apart from.
@@ -86,7 +88,7 @@ impl Conversation {
         for line in text.lines().chain(files.iter().map(String::as_str)) {
             let line = Line::of(line, Style::BOLD);
 
-            self.done.extend(hung(&first, &line, 0, self.width));
+            self.written.push(Piece::folded(first, line, 0));
             first = Line::of(UNDER, Style::PLAIN);
         }
     }
@@ -114,7 +116,7 @@ impl Conversation {
             return;
         };
 
-        let lines = self.spoken(shown);
+        let pieces = self.spoken(shown);
 
         if !self.speaking {
             self.last = Last::Block;
@@ -122,11 +124,14 @@ impl Conversation {
         }
 
         self.blank = 0;
-        self.done.extend(lines);
+
+        for piece in pieces {
+            self.written.push(piece);
+        }
     }
 
     /// A line of the model's as it goes after what there is.
-    fn spoken(&self, shown: Shown) -> Vec<Line> {
+    fn spoken(&self, shown: Shown) -> Vec<Piece> {
         let (apart, first) = match self.speaking {
             true => (self.blank, Line::of(UNDER, Style::PLAIN)),
             false => (
@@ -135,11 +140,11 @@ impl Conversation {
             ),
         };
 
-        let mut lines = vec![Line::default(); apart];
+        let mut pieces = vec![Piece::default(); apart];
 
-        lines.extend(hung(&first, &shown.line, shown.hang, self.width));
+        pieces.push(Piece::folded(first, shown.line, shown.hang));
 
-        lines
+        pieces
     }
 
     /// Ends the text the model was writing.
@@ -197,8 +202,8 @@ impl Conversation {
         let color = if failed { Color::Red } else { Color::Green };
 
         self.apart();
-        self.done
-            .push(called_line(&call, Style::color(color)).cut(self.width));
+        self.written
+            .push(Piece::cut(called_line(&call, Style::color(color))));
 
         let result = clean(result);
         let lines: Vec<&str> = result.trim_matches('\n').lines().collect();
@@ -227,16 +232,16 @@ impl Conversation {
             false => " ".repeat(RESULT.chars().count()),
         };
 
-        self.done
-            .push(Line::of(format!("{start}{text}"), Style::DIM).cut(self.width));
+        self.written
+            .push(Piece::cut(Line::of(format!("{start}{text}"), Style::DIM)));
     }
 
     /// Says that the tools that did not return will not.
     pub fn stop_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
             self.apart();
-            self.done
-                .push(called_line(&call, Style::DIM).cut(self.width));
+            self.written
+                .push(Piece::cut(called_line(&call, Style::DIM)));
             self.under("did not return", true);
         }
     }
@@ -263,7 +268,7 @@ impl Conversation {
         self.end_text();
 
         if self.last == Last::Block {
-            self.done.push(Line::default());
+            self.written.push(Piece::default());
         }
 
         self.last = Last::Notice;
@@ -274,8 +279,8 @@ impl Conversation {
             let blank = line.len() - line.trim_start().len();
             let first = Line::of(UNDER, style);
 
-            self.done
-                .extend(hung(&first, &Line::of(line, style), blank, self.width));
+            self.written
+                .push(Piece::folded(first, Line::of(line, style), blank));
         }
     }
 
@@ -284,37 +289,37 @@ impl Conversation {
         self.end_text();
 
         if self.last != Last::Nothing {
-            self.done.push(Line::default());
+            self.written.push(Piece::default());
         }
 
         self.last = Last::Block;
     }
 
     /// What is not finished: the line the model is writing, and the tools
-    /// it waits for. `limit` is how many lines of the first are shown, the
-    /// last ones.
-    pub fn live(&self, limit: usize) -> Vec<Line> {
-        let mut lines = Vec::new();
+    /// it waits for.
+    fn unfinished(&self) -> Vec<Line> {
+        let mut pieces = Vec::new();
         let partial = clean(&self.partial);
 
         if !partial.trim().is_empty() {
-            lines = self.spoken(self.markdown.unfinished(&partial));
-
-            let over = lines.len().saturating_sub(limit);
-
-            lines.drain(..over);
+            pieces = self.spoken(self.markdown.unfinished(&partial));
         }
 
         for call in &self.calls {
-            lines.push(Line::default());
-            lines.push(called_line(call, Style::DIM).cut(self.width));
+            pieces.push(Piece::default());
+            pieces.push(Piece::cut(called_line(call, Style::DIM)));
 
             if !call.progress.is_empty() {
-                lines.push(Line::of(format!("{RESULT}{}", call.progress), Style::DIM));
+                let progress = format!("{RESULT}{}", call.progress);
+
+                pieces.push(Piece::cut(Line::of(progress, Style::DIM)));
             }
         }
 
-        lines
+        pieces
+            .iter()
+            .flat_map(|piece| piece.rows(self.written.width()))
+            .collect()
     }
 }
 

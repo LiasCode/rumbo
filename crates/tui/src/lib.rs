@@ -2,8 +2,9 @@
 //! conversation as it happens, a composer to write in, and the commands the
 //! host, the provider, and the extensions offer.
 //!
-//! It draws over the bottom of the terminal alone (`screen.rs`). What is
-//! finished goes above and stays there, as what any program writes does.
+//! It takes the whole terminal while it is there (`screen.rs`), with the
+//! composer at the bottom and the conversation over it, which the person
+//! goes through (`transcript.rs`).
 //!
 //! It is a front end like any other: all it knows of rumbo is the Agent
 //! Frontend Protocol (`docs/frontend-protocol.md`), which it speaks over
@@ -19,6 +20,7 @@ mod menu;
 mod screen;
 mod terminal;
 mod text;
+mod transcript;
 
 pub use app::{Terminal, run};
 pub use crossterm::event;

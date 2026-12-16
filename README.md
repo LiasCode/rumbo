@@ -46,11 +46,12 @@ rumbo skills                # the skills the model is told of here
 rumbo help                  # the flags
 ```
 
-At a terminal that front end is `tui`. It shows the conversation as it
-happens, with a composer under it: write what you want, or `/` for the
-commands, which are what rumbo, the provider, and the extensions offer, such
-as `/use` to change the model. Write while it works to tell it something
-more, and press Esc to stop it. `/help` says the rest.
+At a terminal that front end is `tui`. It takes the whole of it, with the
+conversation as it happens and a composer under it: write what you want, or
+`/` for the commands, which are what rumbo, the provider, and the extensions
+offer, such as `/use` to change the model. Write while it works to tell it
+something more, press Esc to stop it, and go back through the conversation
+with PgUp or the mouse's wheel. `/help` says the rest.
 
 Without a terminal it is `plain`, which writes the model's answer to stdout
 and what happens meanwhile to stderr, so it fits a pipe or a script:

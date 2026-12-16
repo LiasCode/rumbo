@@ -2,7 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::time::Duration;
 
-use crossterm::event::{Event as Pressed, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event as Pressed, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+};
 use crossterm::style::Color;
 use rumbo_client::wire::{self, Attached, Described, Event, Item, RunParams};
 use rumbo_client::{Error, Speaker, Tally, open};
@@ -17,7 +19,7 @@ use crate::commands::{self, Command, Commands, Given, Own, Source, listed, worde
 use crate::composer::Composer;
 use crate::conversation::Conversation;
 use crate::menu::Menu;
-use crate::screen::{Live, Screen};
+use crate::screen::Screen;
 use crate::text::{Line, Style, clean, fold};
 
 /// What this front end is called.
@@ -32,6 +34,9 @@ const BEAT: Duration = Duration::from_millis(100);
 
 const BEATS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// How many rows the mouse's wheel moves the conversation at a time.
+const WHEEL: isize = 3;
+
 const ACCENT: Style = Style::color(Color::Cyan);
 const ASKING: Style = Style {
     bold: true,
@@ -43,9 +48,14 @@ enter          send it; while it works, tell it something more
 alt+enter      a new line; also shift+enter, ctrl+j, or \\ before enter
 up, down       what you asked before
 tab            complete a command or a value
+pgup, pgdn     go through the conversation, as the mouse's wheel does
+ctrl+home      go to its start; ctrl+end, to its end
 esc            stop what is in progress, or close the list
 ctrl+c         clear what is written, stop what is in progress, or leave
-ctrl+d         leave";
+ctrl+d         leave
+ctrl+l         draw it all again
+
+to select text with the mouse, hold shift (option, on macOS)";
 
 /// The terminal, as the front end uses it.
 pub struct Terminal<O> {
@@ -74,7 +84,7 @@ where
         mut events,
     } = terminal;
 
-    let mut app = App::new(speaker, Screen::new(out, size), &attached);
+    let mut app = App::new(speaker, Screen::new(out, size)?, &attached);
 
     app.begin(&attached).await?;
 
@@ -115,7 +125,7 @@ where
         }
     };
 
-    app.finish()?;
+    app.leave()?;
 
     ended
 }
@@ -172,7 +182,7 @@ enum Values {
     Failed(String),
 }
 
-struct App<W, O> {
+struct App<W, O: Write> {
     speaker: Speaker<W>,
     screen: Screen<O>,
     /// Whether what is drawn is not what there is.
@@ -644,6 +654,16 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         self.stale = true;
 
         match pressed {
+            Pressed::Mouse(mouse) => {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => self.conversation.written.scroll(-WHEEL),
+                    MouseEventKind::ScrollDown => self.conversation.written.scroll(WHEEL),
+                    _ => {}
+                }
+
+                Ok(false)
+            }
+
             Pressed::Key(key) if key.kind != KeyEventKind::Release => self.key(key).await,
 
             Pressed::Paste(text) => {
@@ -661,7 +681,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
             Pressed::Resize(columns, rows) => {
                 self.screen.resize((columns, rows));
-                self.conversation.width = self.screen.width();
+                self.conversation.written.resize(self.screen.width());
 
                 Ok(false)
             }
@@ -676,6 +696,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         if control && key.code == KeyCode::Char('c') {
             return self.interrupted(warned).await;
+        }
+
+        if self.moved(key, control) {
+            return Ok(false);
         }
 
         if !self.questions.is_empty() {
@@ -729,6 +753,23 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         Ok(false)
+    }
+
+    /// Takes a key that moves the conversation, or has it drawn again, and
+    /// says whether it is one.
+    fn moved(&mut self, key: KeyEvent, control: bool) -> bool {
+        let written = &mut self.conversation.written;
+
+        match key.code {
+            KeyCode::PageUp => written.scroll(-written.page()),
+            KeyCode::PageDown => written.scroll(written.page()),
+            KeyCode::Home if control => written.scroll(isize::MIN),
+            KeyCode::End if control => written.follow(),
+            KeyCode::Char('l') if control => self.screen.forget(),
+            _ => return false,
+        }
+
+        true
     }
 
     /// What Ctrl-C does: the first of these there is something for.
@@ -1044,6 +1085,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             return Ok(());
         }
 
+        // What comes of it is written at the end.
+        self.conversation.written.follow();
+
         let command =
             commands::written(&text).map(|(name, rest)| (name.to_string(), rest.to_string()));
 
@@ -1262,24 +1306,46 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     fn draw(&mut self) -> Result<(), Error> {
         self.stale = false;
 
-        let above = self.conversation.done();
-        let live = self.live();
+        let (mut bottom, (row, column)) = self.bottom();
 
-        self.screen.draw(&above, live)?;
+        // What does not fit is left out from the top: the cursor, which is
+        // where the person writes, is at the end.
+        let over = bottom.len().saturating_sub(self.screen.rows());
+
+        bottom.drain(..over);
+
+        let height = self.screen.rows() - bottom.len();
+        let mut lines = self.conversation.view(height);
+
+        lines.resize(height, Line::default());
+
+        let below = self.conversation.written.below();
+
+        if below > 0
+            && over == 0
+            && let Some(gap) = bottom.first_mut()
+        {
+            *gap = Line::of(format!("  ↓ {below} more · ctrl+end"), ACCENT);
+        }
+
+        lines.append(&mut bottom);
+
+        let cursor = (height + row.saturating_sub(over), column);
+
+        self.screen.draw(lines, cursor)?;
 
         Ok(())
     }
 
-    /// What is at the bottom of the terminal now.
-    fn live(&self) -> Live {
+    /// What is under the conversation, which starts with a blank line, and
+    /// where in it the cursor is.
+    fn bottom(&self) -> (Vec<Line>, (usize, usize)) {
         let width = self.screen.width();
 
-        // What the person writes is never out of sight for what is said
-        // above it.
+        // Neither what the person writes nor a list takes so much that the
+        // conversation is out of sight.
         let most = (self.screen.rows() / 3).max(1);
-        let mut lines = self.conversation.live(most);
-
-        lines.push(Line::default());
+        let mut lines = vec![Line::default()];
 
         if let Some(working) = self.called.last().or(self.run.as_ref()) {
             lines.push(
@@ -1290,6 +1356,11 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                         Style::DIM,
                     ),
             );
+        }
+
+        // It is over the composer, which so stays where it is.
+        if let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) {
+            lines.extend(menu.lines(most));
         }
 
         let rule = Line::of("─".repeat(width), Style::DIM);
@@ -1338,14 +1409,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         lines.push(rule);
+        lines.push(Line::of(format!("  {}", self.status(sure)), Style::DIM));
 
-        match &self.menu {
-            Some(menu) if question.is_none() => lines.extend(menu.lines()),
-
-            _ => lines.push(Line::of(format!("  {}", self.status(sure)), Style::DIM)),
-        }
-
-        Live { lines, cursor }
+        (lines, cursor)
     }
 
     /// The last line, which says what the keys do now or, when there is
@@ -1381,22 +1447,14 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         status
     }
 
-    /// Leaves the terminal with the conversation, and how to go on with it.
-    fn finish(&mut self) -> Result<(), Error> {
-        self.conversation.end_text();
-        self.conversation.stop_calls();
+    /// Gives the terminal back, saying how to go on with the session.
+    fn leave(&mut self) -> Result<(), Error> {
+        let how = self
+            .session
+            .as_ref()
+            .map(|session| Line::of(format!("go on with: rumbo -s {session}"), Style::DIM));
 
-        let mut above = self.conversation.done();
-
-        if let Some(session) = &self.session {
-            above.push(Line::default());
-            above.push(Line::of(
-                format!("  go on with: rumbo -s {session}"),
-                Style::DIM,
-            ));
-        }
-
-        self.screen.finish(&above)?;
+        self.screen.leave(how.as_slice())?;
 
         Ok(())
     }

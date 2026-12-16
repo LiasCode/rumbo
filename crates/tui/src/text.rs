@@ -1,6 +1,9 @@
 //! Styled text: lines of it, how wide they are, and how they are folded to
 //! fit.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use crossterm::style::Color;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -45,6 +48,9 @@ impl Style {
 pub(crate) struct Span {
     pub text: String,
     pub style: Style,
+    /// The web address it is, or is a piece of, so the terminal opens all
+    /// of it.
+    pub link: Option<Arc<str>>,
 }
 
 /// A line of text in pieces, each with its look.
@@ -65,12 +71,46 @@ impl Line {
     }
 
     pub fn push(&mut self, text: impl Into<String>, style: Style) {
-        let text = text.into();
+        self.add(&text.into(), style, None);
+    }
+
+    fn add(&mut self, text: &str, style: Style, link: Option<&Arc<str>>) {
+        if text.is_empty() {
+            return;
+        }
 
         match self.spans.last_mut() {
-            Some(last) if last.style == style => last.text.push_str(&text),
-            _ => self.spans.push(Span { text, style }),
+            Some(last) if last.style == style && last.link.as_ref() == link => {
+                last.text.push_str(text);
+            }
+
+            _ => self.spans.push(Span {
+                text: text.to_string(),
+                style,
+                link: link.cloned(),
+            }),
         }
+    }
+
+    /// The line with the web addresses in it marked as that.
+    fn linked(&self) -> Self {
+        let mut linked = Self::default();
+
+        for span in &self.spans {
+            let mut rest = span.text.as_str();
+
+            while let Some(address) = address(rest) {
+                let link = Arc::from(&rest[address.clone()]);
+
+                linked.add(&rest[..address.start], span.style, None);
+                linked.add(&link, span.style, Some(&link));
+                rest = &rest[address.end..];
+            }
+
+            linked.add(rest, span.style, None);
+        }
+
+        linked
     }
 
     pub fn width(&self) -> usize {
@@ -94,7 +134,7 @@ impl Line {
                     break 'line;
                 }
 
-                cut.push(piece, span.style);
+                cut.add(piece, span.style, span.link.as_ref());
                 left -= wide;
             }
         }
@@ -110,23 +150,39 @@ pub(crate) fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
+/// Where the first web address of a text is, without the signs that close
+/// what it was written in.
+fn address(text: &str) -> Option<Range<usize>> {
+    let start = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| text.find(scheme))
+        .min()?;
+
+    let address = text[start..]
+        .split(|each: char| each.is_whitespace() || matches!(each, '<' | '>' | '"' | '`'))
+        .next()?
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', ')', ']']);
+
+    Some(start..start + address.len())
+}
+
 /// Folds a line into lines of at most `limit` columns, at its spaces when it
-/// has them. A web address is never split, so it can still be opened from
-/// the terminal: one that does not fit makes a line that is too long.
+/// has them. A web address that is split is still opened whole.
 pub(crate) fn fold(line: &Line, limit: usize) -> Vec<Line> {
     let limit = limit.max(1);
+    let line = line.linked();
 
-    let pieces: Vec<(&str, Style)> = line
+    let pieces: Vec<(&str, &Span)> = line
         .spans
         .iter()
-        .flat_map(|span| span.text.graphemes(true).map(|piece| (piece, span.style)))
+        .flat_map(|span| span.text.graphemes(true).map(move |piece| (piece, span)))
         .collect();
 
     let joined = |from: usize, to: usize| {
         let mut line = Line::default();
 
-        for (piece, style) in &pieces[from..to] {
-            line.push(*piece, *style);
+        for (piece, span) in &pieces[from..to] {
+            line.add(piece, span.style, span.link.as_ref());
         }
 
         line
@@ -158,24 +214,11 @@ pub(crate) fn fold(line: &Line, limit: usize) -> Vec<Line> {
             return folded;
         }
 
-        let mut cut = match space {
+        let cut = match space {
             _ if pieces[end].0 == " " => end,
             Some(space) => space,
             None => end.max(start + 1),
         };
-
-        if space.is_none() && cut < pieces.len() && pieces[cut].0 != " " {
-            let rest = pieces[start..].iter().position(|(piece, _)| *piece == " ");
-            let word = start + rest.unwrap_or(pieces.len() - start);
-            let text: String = pieces[start..word]
-                .iter()
-                .map(|(piece, _)| *piece)
-                .collect();
-
-            if text.contains("://") {
-                cut = word;
-            }
-        }
 
         folded.push(joined(start, cut));
         start = cut;
@@ -208,7 +251,7 @@ pub(crate) fn hung(first: &Line, line: &Line, hang: usize, limit: usize) -> Vec<
             };
 
             for span in folded.spans {
-                whole.push(span.text, span.style);
+                whole.add(&span.text, span.style, span.link.as_ref());
             }
 
             whole
@@ -287,10 +330,32 @@ mod tests {
         // A wide character takes two columns, and is never split.
         assert_eq!(folded("日本語", 5), ["日本", "語"]);
         assert_eq!(folded("日", 1), ["日"]);
+    }
+
+    #[test]
+    fn a_web_address_is_opened_whole_from_each_of_its_lines() {
+        let line = Line::of("see (https://a.io/long/one), or http://b.io", Style::BOLD);
+
+        let links: Vec<(String, Option<String>)> = fold(&line, 12)
+            .into_iter()
+            .flat_map(|line| line.spans)
+            .map(|span| (span.text, span.link.map(|link| link.to_string())))
+            .collect();
+
+        let piece = |text: &str, link: Option<&str>| (text.to_string(), link.map(str::to_string));
+        let long = Some("https://a.io/long/one");
 
         assert_eq!(
-            folded("see https://example.com/a/long/one now", 10),
-            ["see", "https://example.com/a/long/one", "now"]
+            links,
+            [
+                piece("see", None),
+                piece("(", None),
+                piece("https://a.i", long),
+                piece("o/long/one", long),
+                piece("),", None),
+                piece("or", None),
+                piece("http://b.io", Some("http://b.io")),
+            ]
         );
     }
 

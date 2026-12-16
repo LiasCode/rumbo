@@ -7,7 +7,7 @@ use std::num::NonZero;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rumbo_tui::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use rumbo_tui::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use rumbo_tui::{Error, Terminal, run};
 use serde_json::{Value, json};
 use tokio::io::{
@@ -193,6 +193,18 @@ impl Person {
         }
     }
 
+    /// Turns the mouse's wheel once.
+    async fn turns(&self, kind: MouseEventKind) {
+        let turned = MouseEvent {
+            kind,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        self.events.send(Event::Mouse(turned)).await.unwrap();
+    }
+
     /// Writes a line and sends it.
     async fn says(&self, text: &str) {
         self.types(text).await;
@@ -230,6 +242,8 @@ where
 
     let shown = Shown(Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLUMNS, 0))));
 
+    shown.0.lock().unwrap().process(b"$ rumbo\r\n");
+
     let terminal = Terminal {
         out: shown.clone(),
         size: (COLUMNS.get(), ROWS.get()),
@@ -249,6 +263,17 @@ where
 
     let (ended, ()) = tokio::join!(run(reader, writer, terminal), told);
 
+    // However it ended, the terminal is what it was.
+    {
+        let terminal = shown.0.lock().unwrap();
+        let screen = terminal.screen();
+
+        assert!(!screen.alternate_screen());
+        assert!(!screen.hide_cursor());
+        assert!(!screen.bracketed_paste());
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+    }
+
     (ended, shown.now())
 }
 
@@ -256,7 +281,7 @@ const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
 const RULE: &str = "─────────────────────────────────────────────────";
 
 #[tokio::test]
-async fn a_run_is_shown_as_it_happens_and_stays_above_the_composer() {
+async fn a_run_is_shown_as_it_happens_over_the_composer() {
     let (ended, left) = stage(async |mut host: Host, person: Person| {
         host.hello(json!({"objective": "fix the test"})).await;
 
@@ -308,7 +333,7 @@ async fn a_run_is_shown_as_it_happens_and_stays_above_the_composer() {
                  \x20    … 2 more lines\n\
                  \n\
                  ● Done.\n\
-                 \n\
+                 \n\n\n\n\
                  {RULE}\n\
                  > ask for something, or / for the commands\n\
                  {RULE}\n\
@@ -327,11 +352,66 @@ async fn a_run_is_shown_as_it_happens_and_stays_above_the_composer() {
 
     assert_eq!(ended.unwrap(), 0);
 
-    // Nothing of what was drawn is left but the conversation.
-    assert!(
-        left.ends_with("\n● Done.\n\n  go on with: rumbo -s ab12cd34"),
-        "{left}"
-    );
+    assert_eq!(left, "$ rumbo\ngo on with: rumbo -s ab12cd34");
+}
+
+#[tokio::test]
+async fn the_conversation_is_gone_through_while_it_goes_on() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "count"})).await;
+
+        let (run, _) = host.asked("run").await;
+
+        host.described(json!({})).await;
+
+        let counted = |from: i64, to: i64| {
+            let text: String = (from..=to).map(|each| format!("- n{each}\n")).collect();
+
+            json!({"type": "text", "text": text})
+        };
+
+        // The last of it is in view as it comes.
+        host.event(run, counted(1, 50)).await;
+        person.sees("- n50\n\n").await;
+        assert!(!person.shown.now().contains("n20\n"));
+
+        person.turns(MouseEventKind::ScrollUp).await;
+        person.sees("- n47\n  ↓ 3 more").await;
+        person.press(KeyCode::PageUp).await;
+        person.sees("- n31\n  ↓ 19 more").await;
+
+        // What comes meanwhile does not move what the person reads.
+        host.event(run, counted(51, 60)).await;
+        person.sees("- n31\n  ↓ 29 more").await;
+
+        person.press_with(CONTROL, KeyCode::Home).await;
+        person
+            .waits("the start", |now| now.starts_with("  rumbo in /work\n"))
+            .await;
+        person.press(KeyCode::PageDown).await;
+        person.sees("- n30\n  ↓ 30 more").await;
+
+        // Back at the end, what comes is in view again.
+        person.press_with(CONTROL, KeyCode::End).await;
+        person.sees("- n60\n\n").await;
+        host.event(run, counted(61, 61)).await;
+        person.sees("- n61\n\n").await;
+
+        // So it is once the person says something.
+        person.turns(MouseEventKind::ScrollUp).await;
+        person.turns(MouseEventKind::ScrollDown).await;
+        person.sees("- n61\n\n").await;
+        person.press(KeyCode::PageUp).await;
+        person.sees("more · ctrl+end").await;
+        person.says("enough").await;
+        host.asked("steer").await;
+        person.sees("> enough\n\n").await;
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
 }
 
 #[tokio::test]
@@ -669,7 +749,7 @@ async fn what_is_written_is_changed_and_brought_back() {
 
 #[tokio::test]
 async fn a_session_that_is_continued_is_shown_as_it_was() {
-    let (ended, left) = stage(async |mut host: Host, person: Person| {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
         host.hello(json!({"session": "ab12cd34", "title": "the test", "resume": true}))
             .await;
 
@@ -697,6 +777,21 @@ async fn a_session_that_is_continued_is_shown_as_it_was() {
         person
             .waits("the run to end", |now| !now.contains("working"))
             .await;
+
+        let now = person.shown.now();
+
+        assert!(
+            now.starts_with(
+                "  rumbo in /work\n  the test\n\
+                 \n> fix it\n  /a.png\n\
+                 \n● Fixed.\n\
+                 \n> again\n\
+                 \n● read a.rs\n  ⎿  did not return\n\
+                 \n  no answer\n\n"
+            ),
+            "{now}"
+        );
+
         person.says("/quit").await;
 
         let (_, asked) = host.asked("invoke").await;
@@ -709,16 +804,4 @@ async fn a_session_that_is_continued_is_shown_as_it_was() {
 
     // This time the person asked for it.
     assert_eq!(ended.unwrap(), 0);
-
-    assert_eq!(
-        left,
-        "  rumbo in /work\n  the test\n\
-         \n> fix it\n  /a.png\n\
-         \n● Fixed.\n\
-         \n> again\n\
-         \n● read a.rs\n  ⎿  did not return\n\
-         \n  no answer\n\
-         \n> /quit\n\
-         \n  go on with: rumbo -s ab12cd34"
-    );
 }

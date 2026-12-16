@@ -6,7 +6,7 @@ use rumbo_client::wire::Item;
 
 use crate::text::{Line, Style, clean, width};
 
-/// How many of them are shown at once.
+/// How many of them are shown at once, when there is room.
 const ROWS: usize = 8;
 
 /// The most columns the values take, so what describes them is seen.
@@ -88,9 +88,11 @@ impl Menu {
         });
     }
 
-    pub fn lines(&self) -> Vec<Line> {
+    /// The entries around the chosen one, at most `limit`.
+    pub fn lines(&self, limit: usize) -> Vec<Line> {
+        let rows = limit.min(ROWS);
         let chosen = self.chosen.unwrap_or(0);
-        let first = (chosen + 1).saturating_sub(ROWS);
+        let first = (chosen + 1).saturating_sub(rows);
 
         let column = self
             .entries
@@ -105,7 +107,7 @@ impl Menu {
             .iter()
             .enumerate()
             .skip(first)
-            .take(ROWS)
+            .take(rows)
             .map(|(index, entry)| {
                 let value = clean(&entry.value);
                 let blank = " ".repeat(column.saturating_sub(width(&value)) + 2);
@@ -123,7 +125,7 @@ impl Menu {
             })
             .collect();
 
-        if self.entries.len() > ROWS {
+        if self.entries.len() > rows {
             let all = self.entries.len();
 
             let place = match self.chosen {

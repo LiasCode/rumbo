@@ -327,13 +327,13 @@ a person at a terminal, and the one for pipes and scripts without one.
 
 tui (`crates/tui`) is for a person: the conversation as it happens, a
 composer to write in, and what the host, the provider, and the extensions
-offer, as commands. It takes only the bottom of the terminal, where what is
-not finished is drawn over and over; what is finished is written above it
-once, and belongs to the terminal. So scrolling, selecting, and copying are
-the terminal's own, and the conversation is still there when rumbo ends. It
-shows one session, the host's. It has no list of commands of its own to keep
-up: they are the ones described to it, so a function that is added anywhere
-is a command with nothing to change here.
+offer, as commands. It takes the whole terminal while it is there, with the
+composer always in its place at the bottom and the conversation scrolling
+over it, and leaves what the person had there as it was. So it keeps the
+conversation as it was written, and folds it to fit the terminal each time
+its size changes. It shows one session, the host's. It has no list of
+commands of its own to keep up: they are the ones described to it, so a
+function that is added anywhere is a command with nothing to change here.
 
 plain (`crates/plain`) is for pipes and scripts: the model's text goes to
 stdout and what happens meanwhile to stderr, with no control of the

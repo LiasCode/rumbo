@@ -1,11 +1,7 @@
-use std::io::{self, BufWriter, IsTerminal, Stdout};
+use std::io::{self, BufWriter, IsTerminal};
 use std::thread;
 
-use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-};
-use crossterm::{cursor, execute, terminal};
+use crossterm::{event, terminal};
 use rumbo_client::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -29,7 +25,7 @@ where
         )));
     }
 
-    let taken = Taken::new()?;
+    let raw = Raw::new()?;
     let size = terminal::size()?;
     let (pressed, events) = mpsc::channel(WAITING);
 
@@ -54,39 +50,24 @@ where
     )
     .await;
 
-    drop(taken);
+    drop(raw);
 
     ended
 }
 
-/// The terminal while this front end has it: each key is told as it is
-/// pressed, and what is pasted is told as that.
-struct Taken {
-    out: Stdout,
-}
+/// The terminal while it tells each key as it is pressed.
+struct Raw;
 
-impl Taken {
+impl Raw {
     fn new() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
 
-        let mut out = io::stdout();
-
-        // A terminal that does not know one of these goes on without it.
-        let _ = execute!(out, EnableBracketedPaste);
-
-        let _ = execute!(
-            out,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        );
-
-        Ok(Self { out })
+        Ok(Self)
     }
 }
 
-impl Drop for Taken {
+impl Drop for Raw {
     fn drop(&mut self) {
-        let _ = execute!(self.out, PopKeyboardEnhancementFlags);
-        let _ = execute!(self.out, DisableBracketedPaste, cursor::Show);
         let _ = terminal::disable_raw_mode();
     }
 }

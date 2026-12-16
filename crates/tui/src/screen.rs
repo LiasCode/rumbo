@@ -1,40 +1,61 @@
-//! The bottom of the terminal, which is the only part this front end draws
-//! over. What is finished is written above it once and is the terminal's
-//! from then on, so scrolling, selecting, and searching the conversation are
-//! what they always are there.
+//! The terminal as this front end draws it: all of it, on the screen a
+//! terminal keeps for programs that do so, which leaves what the person had
+//! there as it was.
 
 use std::io::{self, Write};
 
-use crossterm::cursor::{Hide, MoveToColumn, MoveUp, Show};
-use crossterm::queue;
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::style::{Attribute, Print, ResetColor, SetAttribute, SetForegroundColor};
-use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
+use crossterm::terminal::{
+    BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
+    LeaveAlternateScreen,
+};
+use crossterm::{execute, queue};
 
-use crate::text::Line;
+use crate::text::{Line, Style};
 
-/// What is drawn over each time.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Live {
-    pub lines: Vec<Line>,
-    /// Where the cursor is: the line, and the column.
-    pub cursor: (usize, usize),
-}
-
-pub(crate) struct Screen<O> {
+pub(crate) struct Screen<O: Write> {
     out: O,
     columns: usize,
     rows: usize,
-    drawn: Live,
+    /// What each row has. A row that is not here has what nobody knows.
+    drawn: Vec<Line>,
+    /// Where the cursor is: the row, and the column.
+    cursor: (usize, usize),
+    left: bool,
 }
 
 impl<O: Write> Screen<O> {
-    pub fn new(out: O, (columns, rows): (u16, u16)) -> Self {
-        Self {
+    /// Takes the terminal, which is given back by leaving it.
+    pub fn new(out: O, size: (u16, u16)) -> io::Result<Self> {
+        let mut screen = Self {
             out,
-            columns: usize::from(columns).max(2),
-            rows: usize::from(rows).max(2),
-            drawn: Live::default(),
-        }
+            columns: 0,
+            rows: 0,
+            drawn: Vec::new(),
+            cursor: (0, 0),
+            left: false,
+        };
+
+        screen.resize(size);
+        execute!(screen.out, EnterAlternateScreen)?;
+
+        // A terminal that does not know one of these goes on without it.
+        // What it tells of the keys is of the screen it is asked on, so it
+        // is asked on this one.
+        let _ = execute!(screen.out, EnableBracketedPaste);
+        let _ = execute!(screen.out, EnableMouseCapture);
+
+        let _ = execute!(
+            screen.out,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+
+        Ok(screen)
     }
 
     /// How many columns a line can take. The last one is left free, since a
@@ -48,107 +69,75 @@ impl<O: Write> Screen<O> {
         self.rows
     }
 
-    /// Takes the new size of the terminal, which folded what was drawn by
-    /// itself when it became narrower: the lines above the cursor may take
-    /// more rows than before.
+    /// Takes the new size of the terminal.
     pub fn resize(&mut self, (columns, rows): (u16, u16)) {
         self.columns = usize::from(columns).max(2);
-        self.rows = usize::from(rows).max(2);
-
-        let (line, column) = self.drawn.cursor;
-
-        let above: usize = self.drawn.lines[..line.min(self.drawn.lines.len())]
-            .iter()
-            .map(|line| line.width().max(1).div_ceil(self.columns))
-            .sum();
-
-        // What is drawn next differs from this, so it is drawn.
-        self.drawn = Live {
-            lines: Vec::new(),
-            cursor: (above + column / self.columns, 0),
-        };
+        self.rows = usize::from(rows).max(1);
+        self.forget();
     }
 
-    /// Writes `above`, which stays, and draws `live` under it, in place of
-    /// what was drawn before.
-    pub fn draw(&mut self, above: &[Line], mut live: Live) -> io::Result<()> {
+    /// Has every row drawn again, whatever it has now.
+    pub fn forget(&mut self) {
+        self.drawn.clear();
+    }
+
+    /// Draws `lines`, one in each row from the first, writing the rows that
+    /// are not as they were.
+    pub fn draw(&mut self, lines: Vec<Line>, cursor: (usize, usize)) -> io::Result<()> {
         let width = self.width();
 
-        // What does not fit is left out from the top: the cursor, which is
-        // where the person writes, is at the bottom.
-        let over = live.lines.len().saturating_sub(self.rows - 1);
+        let lines: Vec<Line> = lines
+            .into_iter()
+            .chain(std::iter::repeat_with(Line::default))
+            .take(self.rows)
+            .map(|line| line.cut(width))
+            .collect();
 
-        live.lines.drain(..over);
-        live.cursor.0 = live.cursor.0.saturating_sub(over);
-        live.lines = live.lines.into_iter().map(|line| line.cut(width)).collect();
-
-        if above.is_empty() && live == self.drawn {
+        if lines == self.drawn && cursor == self.cursor {
             return Ok(());
         }
 
         queue!(self.out, BeginSynchronizedUpdate, Hide)?;
-        self.clear()?;
 
-        for line in above {
-            self.write(line)?;
-            queue!(self.out, Print("\r\n"))?;
-        }
-
-        for (index, line) in live.lines.iter().enumerate() {
-            if index > 0 {
-                queue!(self.out, Print("\r\n"))?;
+        for (row, line) in lines.iter().enumerate() {
+            if self.drawn.get(row) != Some(line) {
+                queue!(self.out, MoveTo(0, row as u16))?;
+                self.write(line)?;
+                queue!(self.out, Clear(ClearType::UntilNewLine))?;
             }
-
-            self.write(line)?;
         }
 
-        let (line, column) = live.cursor;
-
-        self.up(live.lines.len().saturating_sub(line + 1))?;
+        let (row, column) = cursor;
 
         queue!(
             self.out,
-            MoveToColumn(column.min(width) as u16),
+            MoveTo(column.min(width) as u16, row.min(self.rows - 1) as u16),
             Show,
             EndSynchronizedUpdate
         )?;
 
-        self.drawn = live;
+        self.drawn = lines;
+        self.cursor = cursor;
 
         self.out.flush()
     }
 
-    /// Writes `above` and leaves nothing drawn under it, with the cursor
-    /// where a shell goes on.
-    pub fn finish(&mut self, above: &[Line]) -> io::Result<()> {
-        self.clear()?;
+    /// Gives the terminal back as it was, with `lines` after what it had.
+    pub fn leave(&mut self, lines: &[Line]) -> io::Result<()> {
+        self.left = true;
 
-        for line in above {
+        let _ = execute!(self.out, PopKeyboardEnhancementFlags);
+        let _ = execute!(self.out, DisableMouseCapture);
+        let _ = execute!(self.out, DisableBracketedPaste);
+
+        queue!(self.out, LeaveAlternateScreen, Show)?;
+
+        for line in lines {
             self.write(line)?;
             queue!(self.out, Print("\r\n"))?;
         }
 
-        queue!(self.out, Show)?;
-
         self.out.flush()
-    }
-
-    /// Takes out what is drawn, and leaves the cursor where it started.
-    fn clear(&mut self) -> io::Result<()> {
-        self.up(self.drawn.cursor.0)?;
-        self.drawn = Live::default();
-
-        queue!(self.out, MoveToColumn(0), Clear(ClearType::FromCursorDown))
-    }
-
-    /// Moves up, which by no rows is written as nothing: a terminal takes a
-    /// move by zero as one by one.
-    fn up(&mut self, rows: usize) -> io::Result<()> {
-        if rows == 0 {
-            return Ok(());
-        }
-
-        queue!(self.out, MoveUp(rows as u16))
     }
 
     fn write(&mut self, line: &Line) -> io::Result<()> {
@@ -171,13 +160,31 @@ impl<O: Write> Screen<O> {
                 }
             }
 
-            queue!(self.out, Print(&span.text))?;
+            match &span.link {
+                Some(address) => queue!(
+                    self.out,
+                    Print(format_args!(
+                        "\u{1b}]8;;{address}\u{1b}\\{}\u{1b}]8;;\u{1b}\\",
+                        span.text
+                    ))
+                )?,
 
-            if style != crate::text::Style::PLAIN {
+                None => queue!(self.out, Print(&span.text))?,
+            }
+
+            if style != Style::PLAIN {
                 queue!(self.out, SetAttribute(Attribute::Reset), ResetColor)?;
             }
         }
 
         Ok(())
+    }
+}
+
+impl<O: Write> Drop for Screen<O> {
+    fn drop(&mut self) {
+        if !self.left {
+            let _ = self.leave(&[]);
+        }
     }
 }
