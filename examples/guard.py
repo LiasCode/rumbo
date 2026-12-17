@@ -9,7 +9,7 @@ answers the call: `ask`, for the person who follows the run, and `call`,
 for a tool of rumbo's. An extension can put something before and after any
 tool of rumbo's that way, without doing the tool's work again.
 
-Register it in place of rumbo's bash:
+On Unix, register it in place of rumbo's bash:
 
     rumbo extension add -replaces bash guard python3 /path/to/examples/guard.py
 

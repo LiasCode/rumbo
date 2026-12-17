@@ -390,9 +390,10 @@ offer, as commands. It takes the whole terminal while it is there, with the
 composer always in its place at the bottom and the conversation scrolling
 over it, and leaves what the person had there as it was. So it keeps the
 conversation as it was written, and folds it to fit the terminal each time
-its size changes. It shows one session, the host's. It has no list of
-commands of its own to keep up: they are the ones described to it, so a
-function that is added anywhere is a command with nothing to change here.
+its size changes. It shows one session, the host's. The TUI handles `/help`
+and `/continue` itself. It builds the rest of the command list from the
+functions the host, provider, and extensions describe, so adding a function
+needs no change to the TUI.
 
 plain (`crates/plain`) is for pipes and scripts: the model's text goes to
 stdout and what happens meanwhile to stderr, with no control of the

@@ -302,8 +302,8 @@ it, which `parent` names. `role` says what a process is to the host:
 - `provider` and `extension`: a process of the provider or the extension
   `name` names, or one that process started, such as the server an
   extension runs.
-- `background`: a process the model left running with `bash`, or one of
-  its group.
+- `background`: a process the model left running with the shell (`bash` on
+  Unix, `powershell` on Windows), or another process in its group.
 - `command`: anything else the host has started, such as the command a
   tool is running.
 

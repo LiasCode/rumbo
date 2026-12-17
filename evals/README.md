@@ -41,7 +41,7 @@ and the reference solution; it does not measure a model.
 that small tasks never reach on their own gets exercised: with `compact_at`
 set that low, a task whose context grows past it is summarized and
 continued mid-way, and still has to pass. Which tasks grow that far depends
-on the model: with `claude-haiku-5-5`, only `follow-instructions` did.
+on the model and the run.
 
 A real run calls the model and costs tokens. Model output varies between
 runs: use `-runs` before reading much into a single pass or failure.

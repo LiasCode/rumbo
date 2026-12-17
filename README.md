@@ -1,18 +1,11 @@
 # rumbo
 
-A minimal agent harness, extensible by design.
+A minimal agent harness written in Rust, extensible by design.
 
-> [!WARNING]
-> rumbo is being rewritten in Rust, one layer at a time, and this branch
-> holds only what has been rewritten so far: the core, which is the agent
-> loop and the tools the model acts with; the providers, which are how the
-> loop reaches a model; the protocol that connects a front end, which is
-> how a person reaches the loop; the sessions, which are how a conversation
-> is kept; the extensions, which give it more tools; the agent, which puts
-> them together and is the harness; and the `rumbo` program, which starts it
-> with what you chose. The program does
-> less than the one written in Go, which is in the `main` branch: see
-> [what is not there yet](#what-is-not-there-yet).
+> [!NOTE]
+> `main` now holds the Rust release candidate. If you are switching from
+> [the last Go release](https://github.com/LiasCode/rumbo/tree/v0.14.0),
+> see [what is not there yet](#what-is-not-there-yet).
 
 rumbo gives the model four tools of its own (`read`, `write`, `edit`, and
 the system's shell) and a short system prompt. It has no plan mode, no
@@ -27,6 +20,8 @@ end, [docs/extension-protocol.md](docs/extension-protocol.md) how to write
 an extension, and [docs/plugins.md](docs/plugins.md) how to write a plugin.
 
 ## Use it
+
+Run the binary from the archive for your system, or build it from source:
 
 ```sh
 cargo build --release --locked    # the program is target/release/rumbo
@@ -139,7 +134,8 @@ in rumbo's directory and in the one you work in, and of your
 An extension gives the model more tools than rumbo's own, tells it things
 when a run starts, and gives you commands. It is any program that speaks the
 Agent Extension Protocol, as [examples/extension.py](examples/extension.py)
-does, added with its command:
+does. Choose **either** this standalone extension **or** the plugin below.
+Both register `notes`, so they cannot be added to the same profile:
 
 ```sh
 rumbo extension add notes python3 /path/to/rumbo/examples/extension.py
@@ -166,7 +162,8 @@ of them. Use `rumbo extension set docs tools=find,read` to choose just those
 two; with the prefix above the model sees `docs_find` and `docs_read`.
 
 A plugin brings programs and skills all at once, from a directory or a Git
-repository, as [examples/plugin](examples/plugin) does:
+repository. Instead of registering `notes` by hand, install
+[examples/plugin](examples/plugin) to get it with a meeting notes skill:
 
 ```sh
 rumbo plugin add /path/to/rumbo/examples/plugin
@@ -181,10 +178,15 @@ you, without asking and without a sandbox.
 - In its terminal UI, more than one session at a time.
 - The `computer` tool.
 
-Each layer has an example that uses it alone, for whoever builds on one:
-`cargo run -p rumbo-provider --example ask`, `-p rumbo-session --example
-task`, `-p rumbo-frontend --example host`, and `-p rumbo-agent --example
-serve`. Each says in its first lines what it takes.
+## Rust examples
+
+Four crates have standalone examples. Each file lists the arguments for
+`cargo run -p <crate> --example <name> -- <arguments>` at the top:
+
+- `rumbo-provider`: `ask` runs a task with a provider.
+- `rumbo-session`: `task` starts or continues a session.
+- `rumbo-frontend`: `host` connects a front end to the core loop.
+- `rumbo-agent`: `serve` exposes the harness to a front end.
 
 ## Checks
 
@@ -192,7 +194,6 @@ serve`. Each says in its first lines what it takes.
 make check
 ```
 
-It formats, lints for Linux, macOS, and Windows, tests, and builds. On
-Linux it needs a C compiler, for the cryptography of the connections. Only
-Linux is used and tried by hand; the tests run on macOS and Windows in
-continuous integration alone.
+It checks formatting, lints for Linux, macOS, and Windows, runs the tests,
+and builds in release mode. On Linux it needs a C compiler for cryptography.
+Only Linux is tried by hand; macOS and Windows are tested in CI.

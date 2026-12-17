@@ -3,7 +3,7 @@
 //!     cargo run -p rumbo-agent --example serve -- <data> <session|new> <model> <provider command...>
 //!
 //! It speaks the Agent Frontend Protocol (docs/frontend-protocol.md) on its
-//! stdin and stdout, as `rumbo serve` will. The sessions are kept under
+//! stdin and stdout, as `rumbo serve` does. The sessions are kept under
 //! the directory `data`: `new` leaves the first run to make one, in the
 //! current directory, and an id continues that session where it was left.
 //! The provider is any program that speaks the Agent Provider Protocol

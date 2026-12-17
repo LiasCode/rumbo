@@ -14,7 +14,7 @@ The host's side of it is the `rumbo-extension` crate
 ([crates/extension](../crates/extension)), where `wire.rs` has what travels.
 [examples/extension.py](../examples/extension.py) is an extension in Python,
 with a tool and a section, and [examples/guard.py](../examples/guard.py) one
-that takes the place of rumbo's `bash`.
+that takes the place of rumbo's `bash` on Unix.
 
 Everything but `initialize` and `shutdown` is optional: an extension has
 what it declares, and the host asks it for nothing else.
@@ -151,11 +151,11 @@ a request of its own:
 `params.id` is the id of the call it is made in, which says where the tool
 runs and for which session; `id` is the extension's own, and the host
 answers it with a result as a `call` has, `is_error` set when the tool
-failed. The tools are the ones of rumbo's the run has, `read`, `write`,
-`edit`, and `bash`, also when an extension replaces one of them. That is what lets a replacement put something before
-and after rumbo's tool, to refuse some commands or to record each change,
-instead of doing the tool's work again. The request is refused once the
-call it names is over.
+failed. The extension can call the built-in tools even when it replaces
+one of them: `read`, `write`, `edit`, and the shell (`bash` on Unix,
+`powershell` on Windows). This lets a replacement refuse some commands or
+record each change without doing the tool's work again. The host refuses
+the request once the call it names is over.
 
 ### `section` (request)
 

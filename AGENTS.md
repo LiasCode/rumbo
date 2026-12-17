@@ -1,8 +1,8 @@
 # rumbo: agent guide
 
-rumbo is a general agent harness, being rebuilt in Rust one layer at a
-time. Before changing anything, read the docs for the area you touch; they
-hold the design and the rules a change must not break:
+rumbo is a general agent harness written in Rust. Before changing
+anything, read the docs for the area you touch. They explain the design
+and the rules a change must not break:
 
 - [docs/architecture.md](docs/architecture.md): the layers, the parts of
   each, and "Rules the design depends on". Read it first.

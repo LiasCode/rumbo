@@ -7,16 +7,16 @@ JSON-RPC requests, one per line, on stdin and writes responses on stdout.
 This one keeps notes in the process: its tool, `remember`, keeps one; its
 section, `notes`, tells the model all of them when a run starts; and its
 function, `forget`, is a command for you, which asks before it forgets them.
-rumbo starts an extension once and keeps it while it runs, so what one call
-leaves is there for the next, in any session.
+Notes last only while this extension process runs. They are not shared
+between sessions or restored when you reopen a session.
 
 Register it, and the runs that start from then on have it:
 
     rumbo extension add notes python3 /path/to/examples/extension.py
     rumbo extension show notes
 
-Then ask rumbo to remember something, and in another task what it knows. A
-front end offers /notes-forget, which forgets it all.
+Ask rumbo to remember something, then ask what it knows in the same session.
+Use /notes-forget to clear the notes.
 """
 
 import json

@@ -10,7 +10,7 @@
 
 # The plugin's name: lowercase letters, digits, _ and -.
 name: notes
-description: Keeps notes between runs, and knows how you like meeting notes written.
+description: Keeps notes in memory while the extension runs and includes a meeting notes skill.
 
 # The programs it brings, by kind and name. {plugin} stands for the directory
 # the plugin is in, wherever it was added from. Each is there once the plugin
