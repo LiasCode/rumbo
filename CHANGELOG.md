@@ -5,7 +5,7 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
-## 0.15.0-rc.2
+## 0.15.0-rc.3
 
 - Install a native binary with `install.sh` or `install.ps1` and switch
   releases with `rumbo update [version]`. Select the candidate explicitly
