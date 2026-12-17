@@ -31,14 +31,14 @@ Omit `RUMBO_VERSION` for the latest stable release. A draft is not public.
 Linux and macOS (requires `curl`, `tar` and `sha256sum` or `shasum`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LiasCode/rumbo/main/install.sh | RUMBO_VERSION=0.15.0-rc.1 sh
+curl -fsSL https://raw.githubusercontent.com/LiasCode/rumbo/main/install.sh | RUMBO_VERSION=0.15.0-rc.2 sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-$env:RUMBO_VERSION = '0.15.0-rc.1'
+$env:RUMBO_VERSION = '0.15.0-rc.2'
 irm https://raw.githubusercontent.com/LiasCode/rumbo/main/install.ps1 | iex
 Remove-Item Env:RUMBO_VERSION
 $env:Path = "$env:LOCALAPPDATA\Programs\rumbo;$env:Path"
@@ -51,7 +51,7 @@ replace the binary at that location, not your configuration or sessions.
 
 ```sh
 rumbo update                 # latest stable release
-rumbo update 0.15.0-rc.1     # a specific published release
+rumbo update 0.15.0-rc.2     # a specific published release
 ```
 
 `rumbo update` uses the installer built into the program and only replaces
@@ -64,7 +64,7 @@ binaries in the locations above. You can also rerun the installer.
   `shasum -a 256` or `Get-FileHash`, then extract `rumbo` (`rumbo.exe` on
   Windows) into a directory on your `PATH`.
 - **Cargo:** install from the repository with a current Rust toolchain.
-  Repeat with `--force` to reinstall. Add `--tag v0.15.0-rc.1` for that tag
+  Repeat with `--force` to reinstall. Add `--tag v0.15.0-rc.2` for that tag
   once published.
 
 ```sh
