@@ -17,6 +17,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use server::{Server, answer, events};
 
+const SHELL: &str = if cfg!(windows) { "powershell" } else { "bash" };
+
 /// The directory rumbo keeps its files in, and one to work in.
 struct Home {
     dir: tempfile::TempDir,
@@ -42,7 +44,14 @@ impl Home {
     }
 
     fn work(&self) -> PathBuf {
-        self.path().join("work").canonicalize().unwrap()
+        let work = self.path().join("work");
+
+        // Windows canonicalize adds a verbatim prefix that current_dir does not.
+        if cfg!(windows) {
+            work
+        } else {
+            work.canonicalize().unwrap()
+        }
     }
 
     /// `text` with the directory where it says `HOME`, written as YAML
@@ -214,7 +223,7 @@ fn steps(dir: &Path, name: &str, steps: &[Result<(&str, Value), &str>]) {
 /// Not a test: the process of an extension, which a test has rumbo start.
 /// It keeps notes: a tool keeps one, a section tells them, and a function
 /// forgets them. It writes the events it is told in the file its
-/// configuration says, and with `guard` it declares a bash, which puts a
+/// configuration says, and with `guard` it declares the shell, which puts a
 /// word before what rumbo's says.
 #[test]
 #[ignore = "it is what a test has rumbo start as an extension"]
@@ -255,7 +264,7 @@ fn the_extension() {
                 };
 
                 if config["guard"] == true {
-                    json!({"protocol": 1, "name": "guard", "tools": [tool("bash")]})
+                    json!({"protocol": 1, "name": "guard", "tools": [tool(SHELL)]})
                 } else {
                     json!({
                         "protocol": 1,
@@ -268,8 +277,8 @@ fn the_extension() {
                 }
             }
 
-            "call" if params["name"] == "bash" => {
-                let call = json!({"id": id, "name": "bash", "args": params["args"]});
+            "call" if params["name"] == SHELL => {
+                let call = json!({"id": id, "name": SHELL, "args": params["args"]});
                 let mut called = ask("call", call)["result"].clone();
 
                 called["text"] = json!(format!("guarded: {}", called["text"].as_str().unwrap()));
@@ -1040,18 +1049,18 @@ async fn extensions_are_added_set_and_removed_from_the_command_line() {
 
     add.extend(command.split(' '));
 
-    assert!(
-        refused(&home, &add)
-            .await
-            .contains("declares the tool \"bash\", which rumbo already has")
-    );
+    assert!(refused(&home, &add).await.contains(&format!(
+        "declares the tool \"{SHELL}\", which rumbo already has"
+    )));
 
-    add.splice(2..2, ["-replaces", "bash"]);
+    add.splice(2..2, ["-replaces", SHELL]);
 
     assert_eq!(
         done(&home, &add).await,
-        "added the extension one: the runs that start from now on have its tools: bash; its bash \
+        format!(
+            "added the extension one: the runs that start from now on have its tools: {SHELL}; its {SHELL} \
          is in place of rumbo's"
+        )
     );
 
     // It does not start with either change alone, and does with both.
@@ -1324,7 +1333,7 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
             Ok(("remember", json!({"text": "the deploy is on Friday"}))),
             Err("Kept."),
             Err("It is on Friday."),
-            Ok(("bash", json!({"command": "echo out"}))),
+            Ok((SHELL, json!({"command": "echo out"}))),
             Err("Done."),
             Err("Gone."),
         ],
@@ -1397,7 +1406,7 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
     assert_eq!(
         declared(&requests[1]),
-        ["read", "write", "edit", "bash", "remember"]
+        ["read", "write", "edit", SHELL, "remember"]
     );
     assert!(!requests[1].to_string().contains("on Friday"));
     assert!(requests[3].to_string().contains("notes"));
@@ -1437,11 +1446,13 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
     assert_eq!(
         front.call("extension-add", guard("")).await.unwrap_err(),
-        "the extension guard was not registered: extension guard declares the tool \"bash\", \
-         which rumbo already has; to have it take rumbo's place, set replaces=bash for it"
+        format!(
+            "the extension guard was not registered: extension guard declares the tool \"{SHELL}\", \
+         which rumbo already has; to have it take rumbo's place, set replaces={SHELL} for it"
+        )
     );
 
-    front.call("extension-add", guard("bash")).await.unwrap();
+    front.call("extension-add", guard(SHELL)).await.unwrap();
 
     let (_, events) = front.ask(5, "run", json!({"objective": "run it"})).await;
 
@@ -1456,7 +1467,7 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
     assert_eq!(
         declared(&home.requests("canned")[4]),
-        ["read", "write", "edit", "bash", "remember"]
+        ["read", "write", "edit", SHELL, "remember"]
     );
 
     // What is set is shown, and a change it does not start with is refused.
@@ -1469,12 +1480,15 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
     assert!(
         shown.starts_with(&format!(
-            "guard: {command}\nconfiguration: {{\"guard\":true}}\nreplaces rumbo's own: bash\n\
+            "guard: {command}\nconfiguration: {{\"guard\":true}}\nreplaces rumbo's own: {SHELL}\n\
              tools, declared to the model in every request ("
         )),
         "{shown}"
     );
-    assert!(shown.ends_with(" bytes):\n  bash  Does it."), "{shown}");
+    assert!(
+        shown.ends_with(&format!(" bytes):\n  {SHELL}  Does it.")),
+        "{shown}"
+    );
 
     assert_eq!(
         front
@@ -1484,9 +1498,11 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
             )
             .await
             .unwrap_err(),
-        "guard did not start with that, so nothing was changed: extension guard declares the \
-         tool \"bash\", which rumbo already has; to have it take rumbo's place, set \
-         replaces=bash for it"
+        format!(
+            "guard did not start with that, so nothing was changed: extension guard declares the \
+         tool \"{SHELL}\", which rumbo already has; to have it take rumbo's place, set \
+         replaces={SHELL} for it"
+        )
     );
 
     assert_eq!(
@@ -1510,8 +1526,8 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
         json!([
             {"value": "guard=", "description": "in force: true; empty gives it back"},
             {"value": "replaces=", "description":
-             "in force: bash; empty gives rumbo's back; the tools of rumbo's it takes the place \
-              of, separated by commas: read, write, edit, bash"},
+             format!("in force: {SHELL}; empty gives rumbo's back; the tools of rumbo's it takes the place \
+              of, separated by commas: read, write, edit, {SHELL}")},
         ])
     );
 
@@ -1532,7 +1548,7 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
     assert_eq!(
         declared(&home.requests("canned")[6]),
-        ["read", "write", "edit", "bash"]
+        ["read", "write", "edit", SHELL]
     );
 
     // It was told what the runs did, as they did it, until it went.
@@ -1589,11 +1605,11 @@ async fn extensions_give_the_runs_tools_and_the_person_commands() {
 
 #[tokio::test]
 async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
-    let home = Home::new(
-        "plugins:\n  team:\n    source: \"HOME/team\"\n    replaces: [bash]\n\
+    let home = Home::new(&format!(
+        "plugins:\n  team:\n    source: \"HOME/team\"\n    replaces: [{SHELL}]\n\
          providers:\n  canned:\n    command: [/bin/canned]\n    model: small\n\
          system:\n  default_provider: canned\n",
-    );
+    ));
 
     let plugin = home.path().join("team");
     let command: Vec<String> = the_extension_command()
@@ -1606,7 +1622,7 @@ async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
     std::fs::write(
         plugin.join("plugin.yaml"),
         format!(
-            "name: team\nextensions:\n  guard:\n    command: {}\n    replaces: [bash, read]\n    \
+            "name: team\nextensions:\n  guard:\n    command: {}\n    replaces: [{SHELL}, read]\n    \
              config:\n      guard: true\n",
             serde_json::to_string(&command).unwrap()
         ),
@@ -1626,7 +1642,10 @@ async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
     let shown = shown["text"].as_str().unwrap();
 
     assert!(shown.contains(", from the plugin team\n"), "{shown}");
-    assert!(shown.contains("\nreplaces rumbo's own: bash\n"), "{shown}");
+    assert!(
+        shown.contains(&format!("\nreplaces rumbo's own: {SHELL}\n")),
+        "{shown}"
+    );
 
     let shown = front.call("config", json!({})).await.unwrap();
 
@@ -1636,7 +1655,7 @@ async fn an_extension_of_a_plugin_replaces_what_the_person_agreed_to() {
             .unwrap()
             .lines()
             .any(|line| line.split_whitespace().collect::<Vec<_>>()
-                == ["replaces", "bash", "plugin", "team"]),
+                == ["replaces", SHELL, "plugin", "team"]),
         "{shown}"
     );
 
@@ -1928,7 +1947,7 @@ async fn rumbo_comes_with_providers() {
 }
 
 /// The manifest of a plugin called `team`, which brings an extension that
-/// declares a bash, and a provider kept beside it.
+/// declares the shell, and a provider kept beside it.
 fn guarding(replaces: &str) -> String {
     let command: Vec<String> = the_extension_command()
         .split(' ')
@@ -1979,19 +1998,31 @@ async fn a_plugin_is_added_once_it_fits_and_starts_and_is_taken_out() {
         "there are no plugins yet; add takes one from a directory or a Git repository"
     );
 
-    let team = plugin(&home, "team", &guarding("bash"));
+    let team = plugin(&home, "team", &guarding(SHELL));
 
     skill(&team, "review");
 
     // What it replaces is agreed to by name, no more and no less.
     assert_eq!(
         refused(&home, &["plugin", "add", &team]).await,
-        "rumbo: the plugin team was not added: it has an extension take the place of rumbo's own \
-         bash; add it with -replaces bash to agree"
+        format!(
+            "rumbo: the plugin team was not added: it has an extension take the place of rumbo's own \
+         {SHELL}; add it with -replaces {SHELL} to agree"
+        )
     );
 
     assert_eq!(
-        refused(&home, &["plugin", "add", "-replaces", "bash,read", &team]).await,
+        refused(
+            &home,
+            &[
+                "plugin",
+                "add",
+                "-replaces",
+                &format!("{SHELL},read"),
+                &team
+            ]
+        )
+        .await,
         "rumbo: the plugin team was not added: -replaces names read, which nothing of it asks to \
          replace"
     );
@@ -1999,7 +2030,7 @@ async fn a_plugin_is_added_once_it_fits_and_starts_and_is_taken_out() {
     // Its provider has nothing to answer with, so it does not start.
     std::fs::write(Path::new(&team).join("brought.replies"), "").unwrap();
 
-    let said = refused(&home, &["plugin", "add", "-replaces", "bash", &team]).await;
+    let said = refused(&home, &["plugin", "add", "-replaces", SHELL, &team]).await;
 
     assert!(
         said.starts_with(
@@ -2012,11 +2043,17 @@ async fn a_plugin_is_added_once_it_fits_and_starts_and_is_taken_out() {
 
     // The path a person writes is kept in full.
     let written = ["..", "work", "..", "team"].join(std::path::MAIN_SEPARATOR_STR);
-    let brings = "  the provider brought\n  the extension guard, in place of rumbo's own bash\n  \
-                  the skill review";
+    let brings = format!(
+        "  the provider brought\n  the extension guard, in place of rumbo's own {SHELL}\n  \
+                  the skill review"
+    );
 
     assert_eq!(
-        done(&home, &["plugin", "add", "-replaces=bash", &written]).await,
+        done(
+            &home,
+            &["plugin", "add", &format!("-replaces={SHELL}"), &written]
+        )
+        .await,
         format!("added the plugin team, which brings:\n{brings}")
     );
 
@@ -2218,9 +2255,9 @@ async fn a_plugin_from_a_repository_is_copied_built_and_updated() {
         ("name: other\n", "its plugin.yaml calls it other now"),
         (
             "name: team\nextensions:\n  guard:\n    command: [/bin/none]\n    \
-             replaces: [bash]\n",
-            "it has an extension take the place of rumbo's own bash; take it out and add it again \
-             with -replaces bash to agree",
+             replaces: [read]\n",
+            "it has an extension take the place of rumbo's own read; take it out and add it again \
+             with -replaces read to agree",
         ),
     ] {
         publish(wrong).await;
