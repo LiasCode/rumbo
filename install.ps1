@@ -54,11 +54,21 @@
 
         $zip = Join-Path $tmp $archive
         Invoke-WebRequest -UseBasicParsing -Uri "$releases/download/v$version/$archive" -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $entries[0].Substring(0, 64)) {
+        # Windows PowerShell on ARM64 may lack Get-FileHash and Expand-Archive.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($zip)
+        try {
+            $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
+        if ($digest -ne $entries[0].Substring(0, 64)) {
             throw "Checksum mismatch for $archive."
         }
 
-        Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
         $binary = Join-Path $tmp "$name\rumbo.exe"
         if ((& $binary version) -ne "rumbo $version" -or $LASTEXITCODE -ne 0) {
             throw 'Unexpected binary version.'

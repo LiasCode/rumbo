@@ -3,6 +3,12 @@ name: Release candidate
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Check packages without creating a tag or draft (e.g. v0.15.0-rc.3)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -28,7 +34,9 @@ jobs:
         run: target/release/rumbo-evals -selftest
       - name: Package native binary
         shell: bash
-        run: python scripts/package.py "$GITHUB_REF_NAME" dist
+        env:
+          TAG: ${{ inputs.candidate || github.ref_name }}
+        run: python scripts/package.py "$TAG" dist
       - name: Check the installer against the native archive
         run: python scripts/check_install.py dist
       - uses: actions/upload-artifact@v4
@@ -38,6 +46,7 @@ jobs:
           if-no-files-found: error
 
   draft:
+    if: github.event_name == 'push'
     needs: package
     runs-on: ubuntu-latest
     permissions:
