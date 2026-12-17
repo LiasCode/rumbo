@@ -29,6 +29,7 @@ Usage:
   rumbo extension ...         add, show, and set extensions, which give the model tools
   rumbo plugin ...            add, show, update, and remove plugins, which bring programs
                               and skills
+  rumbo update [version]      install the latest stable binary or a specific release
   rumbo version               print the version
   rumbo help                  print this
 
@@ -55,6 +56,7 @@ RUMBO_HOME, or .rumbo in your home directory. You can edit it, too.
 pub enum Command {
     Help,
     Version,
+    Update(Option<String>),
     /// Do something with the stored sessions.
     Sessions(Sessions),
     /// Show or change what is chosen.
@@ -96,6 +98,12 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
     match first.as_str() {
         "help" | "-h" | "-help" | "--help" => Ok(Command::Help),
         "version" | "-version" | "--version" => Ok(Command::Version),
+
+        "update" => match &args[1..] {
+            [] => Ok(Command::Update(None)),
+            [version] if !version.is_empty() => Ok(Command::Update(Some(version.clone()))),
+            _ => Err(Error::said("usage: rumbo update [version]")),
+        },
 
         "sessions" => sessions::parse(&args[1..]).map(Command::Sessions),
 
@@ -240,6 +248,17 @@ mod tests {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
 
         parse(&args).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn update_takes_one_optional_version() {
+        assert_eq!(parsed(&["update"]), Ok(Command::Update(None)));
+        assert_eq!(
+            parsed(&["update", "v0.15.0-rc.1"]),
+            Ok(Command::Update(Some("v0.15.0-rc.1".into())))
+        );
+        assert!(parsed(&["update", "one", "two"]).is_err());
+        assert!(matches!(parsed(&["--", "update"]), Ok(Command::Launch(_))));
     }
 
     #[test]

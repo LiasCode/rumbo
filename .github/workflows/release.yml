@@ -29,6 +29,8 @@ jobs:
       - name: Package native binary
         shell: bash
         run: python scripts/package.py "$GITHUB_REF_NAME" dist
+      - name: Check the installer against the native archive
+        run: python scripts/check_install.py dist
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.os }}
@@ -63,5 +65,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag "${flags[@]}" \
             --title "rumbo ${GITHUB_REF_NAME#v}" --notes-file notes.md

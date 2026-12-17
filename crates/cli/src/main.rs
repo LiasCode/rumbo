@@ -20,6 +20,7 @@ mod sessions;
 mod signals;
 mod start;
 mod system;
+mod update;
 
 use std::env;
 use std::future::Future;
@@ -61,6 +62,7 @@ fn run(args: &[String]) -> Result<i32, Error> {
             Ok(0)
         }
 
+        Command::Update(version) => update::run(version),
         Command::Sessions(asked) => sessions::run(asked),
         Command::Plugins(asked) => wait(installer::run(asked)),
         Command::Chosen(asked) => wait(commands::run(asked)),

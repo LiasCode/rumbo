@@ -7,6 +7,9 @@ it. The commits hold the reasons.
 
 ## 0.15.0-rc.1
 
+- Install a native binary with `install.sh` or `install.ps1` and switch
+  releases with `rumbo update [version]`. Select the candidate explicitly
+  until a stable Rust release is available.
 - Try the Rust harness with existing sessions, configuration and plugins.
   The full-screen terminal UI works with one session at a time. Start it
   with `rumbo -f tui` instead of `rumbo attach tui`.

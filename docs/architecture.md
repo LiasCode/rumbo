@@ -281,6 +281,12 @@ and be its host, or be the host of the front end that started it, in a new
 session or one that is continued; be a provider or an extension it comes
 with; or one of the commands below.
 
+**Binary updates** (`update.rs`). The program embeds the same installers
+used for a first install (`install.sh`, `install.ps1`). They verify the
+native archive against the published release checksums before replacing
+the executable. Updates are independent of sessions and configuration;
+other installation paths are left to their package managers.
+
 **Sessions** (`sessions.rs`). The stored sessions, listed for a person or
 for a front end, renamed, and deleted; and what one holds, its entries and
 the requests they came from. A harness is one session and does nothing with
@@ -436,15 +442,18 @@ the shell tool runs, bash on Unix and PowerShell on Windows
 (`crates/core/src/tools/os`); and how a front end the host starts is given
 its ends of the protocol, as the file descriptors 3 and 4 on Unix and as two
 handles it inherits on Windows, which passes a program no descriptor past
-its three (`crates/frontend/src/os`). Four more are a file each: which file
-a process locks to have a session for itself, the entries themselves on Unix
+its three (`crates/frontend/src/os`).
+
+Other differences are local to the modules that need them: which file a
+process locks to have a session for itself, the entries themselves on Unix
 and a file beside them on Windows, where a locked file cannot be read by
 anyone else, nor a directory renamed while it is open
 (`crates/session/src/os.rs`); how a directory is held, with a
 file in it on Windows, which cannot lock one (`crates/files/src/lib.rs`);
-how the system asks the program to end (`crates/cli/src/signals.rs`); and
+how the system asks the program to end (`crates/cli/src/signals.rs`);
 what opens an address in the person's browser, where there is one
-(`crates/cli/src/browser.rs`).
+(`crates/cli/src/browser.rs`); and which installer runs for a binary update
+(`crates/cli/src/update.rs`).
 What the processes of the harness use is asked of `ps`, which Windows does
 not have, so there the harness says that it cannot tell
 (`crates/agent/src/processes.rs`).

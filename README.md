@@ -19,13 +19,62 @@ what a task needs comes from the task and your instructions.
 end, [docs/extension-protocol.md](docs/extension-protocol.md) how to write
 an extension, and [docs/plugins.md](docs/plugins.md) how to write a plugin.
 
-## Use it
+## Install
 
-Run the binary from the archive for your system, or build it from source:
+The installers download a published binary from [GitHub Releases](https://github.com/LiasCode/rumbo/releases)
+and verify it against the release's `SHA256SUMS`. No Rust, Go or administrator
+rights are needed. They support Linux, macOS and Windows on AMD64 and ARM64.
+
+**Until the first stable Rust release, select a published candidate explicitly.**
+Omit `RUMBO_VERSION` for the latest stable release. A draft is not public.
+
+Linux and macOS (requires `curl`, `tar` and `sha256sum` or `shasum`):
 
 ```sh
-cargo build --release --locked    # the program is target/release/rumbo
+curl -fsSL https://raw.githubusercontent.com/LiasCode/rumbo/main/install.sh | RUMBO_VERSION=0.15.0-rc.1 sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Windows (PowerShell):
+
+```powershell
+$env:RUMBO_VERSION = '0.15.0-rc.1'
+irm https://raw.githubusercontent.com/LiasCode/rumbo/main/install.ps1 | iex
+Remove-Item Env:RUMBO_VERSION
+$env:Path = "$env:LOCALAPPDATA\Programs\rumbo;$env:Path"
+```
+
+Those `PATH` changes last for this terminal. Put the same directory first in
+your shell profile or Windows user Path to keep it ahead of an older Go
+installation. Check `rumbo version` before starting a session. The installers
+replace the binary at that location, not your configuration or sessions.
+
+```sh
+rumbo update                 # latest stable release
+rumbo update 0.15.0-rc.1     # a specific published release
+```
+
+`rumbo update` uses the installer built into the program and only replaces
+binaries in the locations above. You can also rerun the installer.
+
+### Other installation methods
+
+- **Manual:** download the archive for your system and `SHA256SUMS` from
+  the same release. Compare the archive's SHA-256 using `sha256sum`,
+  `shasum -a 256` or `Get-FileHash`, then extract `rumbo` (`rumbo.exe` on
+  Windows) into a directory on your `PATH`.
+- **Cargo:** install from the repository with a current Rust toolchain.
+  Repeat with `--force` to reinstall. Add `--tag v0.15.0-rc.1` for that tag
+  once published.
+
+```sh
+cargo install --git https://github.com/LiasCode/rumbo.git --locked rumbo-cli
+```
+
+From a local checkout, use `cargo install --path crates/cli --locked` or
+`cargo build --release --locked` to build `target/release/rumbo` in place.
+
+## Use it
 
 To try the Rust candidate alongside Go, run it by path. For a separate
 profile, set `RUMBO_HOME` to an empty directory and unset `RUMBO_CONFIG`,
