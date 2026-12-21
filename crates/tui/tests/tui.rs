@@ -7,7 +7,9 @@ use std::num::NonZero;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rumbo_tui::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use rumbo_tui::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use rumbo_tui::{Error, Terminal, run};
 use serde_json::{Value, json};
 use tokio::io::{
@@ -294,7 +296,7 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
         host.event(run, json!({"type": "text", "text": "Let me **lo"}))
             .await;
         person.sees("● Let me **lo\n").await;
-        person.sees("working 0s · esc to stop").await;
+        person.sees("responding 0s · esc to stop").await;
 
         host.event(run, json!({"type": "text", "text": "ok** at what the test says of it first.\n\n- one\n"}))
             .await;
@@ -302,7 +304,7 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
             .await;
         host.event(run, json!({"type": "tool_progress", "name": "bash", "text": "compiling\nlinking"}))
             .await;
-        person.sees("● bash cargo test\n  ⎿  linking\n").await;
+        person.sees("◌ bash cargo test\n  ⎿  linking\n").await;
 
         host.event(run, json!({"type": "tool_finished", "name": "bash", "result": "\u{1b}[31m1\u{1b}[0m\n2\n3\n4\n5\n6\n", "failed": true}))
             .await;
@@ -319,21 +321,22 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
             format!(
                 "  rumbo in /work\n\
                  \n\
-                 > fix the test\n\
+                 ▌ fix the test\n\
                  \n\
                  ● Let me look at what the test says of it first.\n\
                  \n\
                  \x20 • one\n\
                  \n\
-                 ● bash cargo test\n\
+                 ✗ bash cargo test\n\
                  \x20 ⎿  1\n\
                  \x20    2\n\
                  \x20    3\n\
                  \x20    4\n\
-                 \x20    … 2 more lines\n\
+                 \x20    5\n\
+                 \x20    6\n\
                  \n\
                  ● Done.\n\
-                 \n\n\n\n\
+                 \n\n\n\
                  {RULE}\n\
                  > ask for something, or / for the commands\n\
                  {RULE}\n\
@@ -353,6 +356,64 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
     assert_eq!(ended.unwrap(), 0);
 
     assert_eq!(left, "$ rumbo\ngo on with: rumbo -s ab12cd34");
+}
+
+#[tokio::test]
+async fn tool_views_change_without_sending_the_draft_or_repeating_a_call() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "inspect"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+
+        for (path, result) in [("a.rs", "first\n2\n3\n4\nlast"), ("b.rs", "second")] {
+            host.event(
+                run,
+                json!({"type": "tool_started", "name": "read", "args": {"path": path}}),
+            )
+            .await;
+            person.sees("running read").await;
+            host.event(
+                run,
+                json!({"type": "tool_finished", "name": "read", "result": result}),
+            )
+            .await;
+            person.sees(&format!("✓ read {path}")).await;
+        }
+
+        person.types("draft").await;
+        person.sees("… 1 more line · ctrl+o").await;
+        person.press_with(CONTROL, KeyCode::Char('o')).await;
+        person.sees("last\n✓ read b.rs").await;
+        person.press_with(CONTROL, KeyCode::Char('o')).await;
+        person.sees("✓ 2 reads").await;
+        assert!(!person.shown.now().contains("first"));
+
+        person.press_with(CONTROL, KeyCode::Char('o')).await;
+        person.sees("… 1 more line · ctrl+o").await;
+        let row = person
+            .shown
+            .now()
+            .lines()
+            .position(|line| line == "✓ read a.rs")
+            .unwrap();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        person.events.send(Event::Mouse(click)).await.unwrap();
+        person.sees("last\n✓ read b.rs").await;
+        person.events.send(Event::Mouse(click)).await.unwrap();
+        person.sees("✓ read a.rs\n✓ read b.rs\n  ⎿  second").await;
+        assert_eq!(person.shown.before_cursor(), "> draft");
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
 }
 
 #[tokio::test]
@@ -477,7 +538,7 @@ async fn the_conversation_is_gone_through_while_it_goes_on() {
         person.sees("more · ctrl+end").await;
         person.says("enough").await;
         host.asked("steer").await;
-        person.sees("> enough\n\n").await;
+        person.sees("▌ enough\n\n").await;
 
         host.leaves(person).await;
     })
@@ -505,7 +566,7 @@ async fn a_run_is_told_something_more_and_stopped() {
         assert_eq!(told, json!({"run": run, "text": "and quickly"}));
 
         host.answer(steer, json!({})).await;
-        person.sees("> and quickly\n").await;
+        person.sees("▌ and quickly\n").await;
 
         // What could not be told is the person's again.
         person.says("too late").await;
@@ -527,7 +588,7 @@ async fn a_run_is_told_something_more_and_stopped() {
             .await;
         host.ended(run, "cancelled").await;
         person
-            .sees("● wait\n  ⎿  did not return\n\n  stopped\n")
+            .sees("– wait\n  ⎿  did not return\n\n  stopped\n")
             .await;
 
         // A run the host does not take gives back what it was asked.
@@ -630,7 +691,7 @@ async fn a_command_is_completed_with_what_there_is_and_done() {
         )
         .await;
         host.described(json!({})).await;
-        person.sees("> /use beta high\n\n  using beta\n").await;
+        person.sees("▌ /use beta high\n\n  using beta\n").await;
         person.sees("  other/big").await;
 
         // What is wrong is said, and stays to be put right.
@@ -741,6 +802,130 @@ async fn a_person_is_asked_and_answers_or_does_not() {
 }
 
 #[tokio::test]
+async fn reviewing_a_snapshot_keeps_the_draft_and_finds_hidden_output() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "inspect"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+        host.event(run, json!({"type": "tool_started", "name": "read", "args": {"path": "a.rs"}})).await;
+        host.event(run, json!({"type": "tool_finished", "name": "read", "result": "first match\n2\n3\n4\nlast match"})).await;
+        person.sees("1 more line").await;
+        person.types("draft").await;
+        person.press_with(CONTROL, KeyCode::Char('f')).await;
+        person.types("MATCH").await;
+        person.sees("2/2 · ↑↓ matches").await;
+        person.sees("last match").await;
+        person.press(KeyCode::Up).await;
+        person.sees("1/2 · ↑↓ matches").await;
+        host.event(run, json!({"type":"text", "text":"another match"})).await;
+        person.press(KeyCode::Down).await;
+        person.sees("2/2 · ↑↓ matches").await;
+        person.press(KeyCode::Enter).await;
+        person.sees("Review ").await;
+        person.press(KeyCode::Enter).await;
+        person.sees("another match").await;
+        person.sees("last match").await;
+        assert_eq!(person.shown.before_cursor(), "> draft");
+
+        person.press_with(CONTROL, KeyCode::Char('n')).await;
+        person.sees("Review ").await;
+        person.press(KeyCode::Char('u')).await;
+        person.sees("Review 3/").await;
+        person.press(KeyCode::Char('e')).await;
+        person.sees("No errors").await;
+        person.press(KeyCode::Esc).await;
+        person.sees("> draft").await;
+        host.leaves(person).await;
+    }).await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn searching_recalls_a_message_for_editing_without_sending_it() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({})).await;
+        person.types("draft").await;
+        person.press_with(CONTROL, KeyCode::Char('r')).await;
+        person.types("absent").await;
+        person.sees("No matching messages").await;
+        person.press(KeyCode::Esc).await;
+        person.sees("> draft").await;
+
+        person.press_with(CONTROL, KeyCode::Char('r')).await;
+        person.types("BEFORE").await;
+        person.sees("› before ↵ that").await;
+        person.press(KeyCode::Down).await;
+        person.sees("› long before").await;
+        person.press(KeyCode::Enter).await;
+        person.sees("> long before").await;
+        person.press_with(CONTROL, KeyCode::Char('z')).await;
+        person.sees("> draft").await;
+        person.press_with(CONTROL, KeyCode::Char('y')).await;
+        person.sees("> long before").await;
+        person.says("!").await;
+        let (_, asked) = host.asked("run").await;
+        assert_eq!(asked, json!({"objective": "long before!"}));
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn fuzzy_commands_complete_before_running_and_help_is_temporary() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({})).await;
+        person.types("/hlp").await;
+        person.sees("tui · /help").await;
+        person.press(KeyCode::Enter).await;
+        person.sees("> /help").await;
+        person.press(KeyCode::Enter).await;
+        person.sees("Help · ↑↓ scroll · esc close").await;
+        person.sees("ctrl+r").await;
+        person.press(KeyCode::End).await;
+        person.sees("/quit").await;
+        person.press(KeyCode::Esc).await;
+        person.sees("> ask for something").await;
+        assert!(!person.shown.now().contains("/help"));
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn folded_pastes_are_sent_as_text_and_removed_as_a_unit() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({})).await;
+        host.described(json!({})).await;
+        person.types("check: ").await;
+        let text = "ü\n".repeat(10) + "end";
+        person
+            .events
+            .send(Event::Paste(text.clone()))
+            .await
+            .unwrap();
+        person.sees("[Pasted · 11 lines · ctrl+p]").await;
+        person.press(KeyCode::Backspace).await;
+        person.sees(&format!("> check: \n{RULE}")).await;
+        person.press_with(CONTROL, KeyCode::Char('z')).await;
+        person.sees("[Pasted · 11 lines · ctrl+p]").await;
+        person.says("!").await;
+        let (_, asked) = host.asked("run").await;
+        assert_eq!(asked, json!({"objective": format!("check: {text}!")}));
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
 async fn what_is_written_is_changed_and_brought_back() {
     let (ended, _) = stage(async |mut host: Host, person: Person| {
         host.hello(json!({})).await;
@@ -777,6 +962,8 @@ async fn what_is_written_is_changed_and_brought_back() {
             .send(Event::Paste("\n".repeat(40) + "end"))
             .await
             .unwrap();
+        person.sees("[Pasted · 41 lines · ctrl+p]").await;
+        person.press_with(CONTROL, KeyCode::Char('p')).await;
         person.sees(&format!("  end\n{RULE}\n  canned/small")).await;
         person.press_with(CONTROL, KeyCode::Char('c')).await;
 
@@ -855,10 +1042,10 @@ async fn a_session_that_is_continued_is_shown_as_it_was() {
         assert!(
             now.starts_with(
                 "  rumbo in /work\n  the test\n\
-                 \n> fix it\n  /a.png\n\
+                 \n▌ fix it\n▌ /a.png\n\
                  \n● Fixed.\n\
-                 \n> again\n\
-                 \n● read a.rs\n  ⎿  did not return\n\
+                 \n▌ again\n\
+                 \n– read a.rs\n  ⎿  did not return\n\
                  \n  no answer\n\n"
             ),
             "{now}"

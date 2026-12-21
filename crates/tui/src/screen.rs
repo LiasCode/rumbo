@@ -122,6 +122,13 @@ impl<O: Write> Screen<O> {
         self.out.flush()
     }
 
+    /// OSC 52 is a write-only request; terminals can decline it silently.
+    pub fn copy(&mut self, text: &str) -> io::Result<()> {
+        let encoded = clipboard_payload(text.as_bytes());
+        write!(self.out, "\x1b]52;c;{encoded}\x07")?;
+        self.out.flush()
+    }
+
     /// Gives the terminal back as it was, with `lines` after what it had.
     pub fn leave(&mut self, lines: &[Line]) -> io::Result<()> {
         self.left = true;
@@ -154,6 +161,7 @@ impl<O: Write> Screen<O> {
                 (style.bold, Attribute::Bold),
                 (style.dim, Attribute::Dim),
                 (style.italic, Attribute::Italic),
+                (style.reverse, Attribute::Reverse),
             ] {
                 if is_set {
                     queue!(self.out, SetAttribute(attribute))?;
@@ -186,5 +194,38 @@ impl<O: Write> Drop for Screen<O> {
         if !self.left {
             let _ = self.leave(&[]);
         }
+    }
+}
+
+/// OSC 52 requires padded base64, not raw terminal text.
+fn clipboard_payload(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let mut word = [0; 4];
+        word[1..=chunk.len()].copy_from_slice(chunk);
+        let bits = u32::from_be_bytes(word);
+        for index in 0..4 {
+            if index > chunk.len() {
+                encoded.push('=');
+            } else {
+                let digit = (bits >> (18 - 6 * index)) & 63;
+                encoded.push(ALPHABET[digit as usize] as char);
+            }
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clipboard_payload;
+
+    #[test]
+    fn clipboard_text_is_encoded_and_padded() {
+        assert_eq!(clipboard_payload(b"f"), "Zg==");
+        assert_eq!(clipboard_payload(b"fo"), "Zm8=");
+        assert_eq!(clipboard_payload(b"foo"), "Zm9v");
+        assert_eq!(clipboard_payload("日\n".as_bytes()), "5pelCg==");
     }
 }

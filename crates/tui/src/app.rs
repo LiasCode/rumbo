@@ -3,7 +3,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use crossterm::event::{
-    Event as Pressed, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event as Pressed, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::style::Color;
 use rumbo_client::wire::{self, Attached, Described, Event, Item, RunParams};
@@ -16,9 +16,10 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
 use crate::commands::{self, Command, Commands, Given, Own, Source, listed, worded};
-use crate::composer::Composer;
+use crate::composer::{Composer, edit};
 use crate::conversation::Conversation;
-use crate::menu::Menu;
+use crate::menu::{Menu, Search};
+use crate::review::{Action, Review};
 use crate::screen::Screen;
 use crate::text::{Line, Style, clean, fold};
 
@@ -47,6 +48,13 @@ const KEYS: &str = "\
 enter          send it; while it works, tell it something more
 alt+enter      a new line; also shift+enter, ctrl+j, or \\ before enter
 up, down       what you asked before
+ctrl+f         find text in a snapshot of the conversation, including tool output
+ctrl+n         review lines; u/U next/previous user message, e/E next/previous error
+               / search, n/N next/previous match, enter jump, esc return
+               v select lines, y copy via OSC 52 if supported by your terminal
+ctrl+r         search previous messages; enter to edit, esc to cancel
+ctrl+z, ctrl+y undo and redo draft edits
+ctrl+p         show or fold long pastes
 tab            complete a command or a value
 pgup, pgdn     go through the conversation, as the mouse's wheel does
 ctrl+home      go to its start; ctrl+end, to its end
@@ -54,6 +62,8 @@ esc            stop what is in progress, or close the list
 ctrl+c         clear what is written, stop what is in progress, or leave
 ctrl+d         leave
 ctrl+l         draw it all again
+ctrl+o         cycle tool output: normal, expanded, compact
+click          expand or collapse a tool result
 
 to select text with the mouse, hold shift (option, on macOS)";
 
@@ -199,6 +209,9 @@ struct App<W, O: Write> {
 
     conversation: Conversation,
     composer: Composer,
+    search: Option<Search>,
+    review: Option<Review>,
+    help: Option<Conversation>,
     menu: Option<Menu>,
     /// What is said of what is being written.
     hint: Option<String>,
@@ -210,7 +223,7 @@ struct App<W, O: Write> {
     /// shown, and what they were writing when they went to look.
     asked: Vec<String>,
     recalled: Option<usize>,
-    draft: String,
+    draft: Composer,
 
     questions: VecDeque<Question>,
     /// What the person answers to the first of them.
@@ -242,14 +255,17 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             session: attached.session.clone(),
             tally: Tally::default(),
             conversation,
-            composer: Composer::default(),
+            composer: Composer::draft(),
+            search: None,
+            review: None,
+            help: None,
             menu: None,
             hint: None,
             closed: false,
             values: HashMap::new(),
             asked: Vec::new(),
             recalled: None,
-            draft: String::new(),
+            draft: Composer::draft(),
             questions: VecDeque::new(),
             reply: Composer::default(),
             sent: HashMap::new(),
@@ -351,7 +367,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         match (message.id, message.method.as_deref()) {
             (None, Some(wire::EVENT)) => {
                 if let Some(event) = message.params::<Event>() {
-                    self.happened(event);
+                    self.happened(event, true);
                 }
             }
 
@@ -432,7 +448,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             Sent::History => match result {
                 Ok(history) => {
                     for event in read::<wire::History>(history).events {
-                        self.happened(event);
+                        self.happened(event, false);
                     }
 
                     self.conversation.stop_calls();
@@ -551,7 +567,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
     /// Shows something that happened in a run, now or in the past, or that
     /// a function says while it works.
-    fn happened(&mut self, event: Event) {
+    fn happened(&mut self, event: Event, live: bool) {
         self.tally.turn(&event);
 
         if event.session.is_some() {
@@ -570,9 +586,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                 .conversation
                 .notice(&format!("context: {}", event.sections.join(", "))),
 
-            wire::EVENT_TOOL_STARTED => self
-                .conversation
-                .tool_started(&event.name, event.args.as_ref()),
+            wire::EVENT_TOOL_STARTED => {
+                self.conversation
+                    .tool_started(&event.name, event.args.as_ref(), live)
+            }
 
             wire::EVENT_TOOL_PROGRESS => self.conversation.tool_progress(&event.name, &event.text),
 
@@ -655,9 +672,28 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         match pressed {
             Pressed::Mouse(mouse) => {
+                if self.questions.is_empty()
+                    && let Some(review) = &mut self.review
+                {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => review.scroll(-WHEEL),
+                        MouseEventKind::ScrollDown => review.scroll(WHEEL),
+                        _ => {}
+                    }
+                    return Ok(false);
+                }
+
+                let view = self
+                    .help
+                    .as_mut()
+                    .filter(|_| self.questions.is_empty())
+                    .unwrap_or(&mut self.conversation);
                 match mouse.kind {
-                    MouseEventKind::ScrollUp => self.conversation.written.scroll(-WHEEL),
-                    MouseEventKind::ScrollDown => self.conversation.written.scroll(WHEEL),
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        view.written.toggle_at(usize::from(mouse.row))
+                    }
+                    MouseEventKind::ScrollUp => view.written.scroll(-WHEEL),
+                    MouseEventKind::ScrollDown => view.written.scroll(WHEEL),
                     _ => {}
                 }
 
@@ -669,11 +705,16 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             Pressed::Paste(text) => {
                 let text = clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
 
-                if self.questions.is_empty() {
-                    self.composer.insert(&text);
-                    self.changed().await?;
-                } else {
+                if !self.questions.is_empty() {
                     self.reply.insert(text.trim_end_matches('\n'));
+                } else if let Some(review) = &mut self.review {
+                    review.paste(&text);
+                } else if let Some(search) = &mut self.search {
+                    search.query.insert(&text);
+                    search.selected = 0;
+                } else if self.help.is_none() {
+                    self.composer.paste(&text);
+                    self.changed().await?;
                 }
 
                 Ok(false)
@@ -682,6 +723,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             Pressed::Resize(columns, rows) => {
                 self.screen.resize((columns, rows));
                 self.conversation.written.resize(self.screen.width());
+                if let Some(help) = &mut self.help {
+                    help.written.resize(self.screen.width());
+                }
 
                 Ok(false)
             }
@@ -693,6 +737,73 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     async fn key(&mut self, key: KeyEvent) -> Result<bool, Error> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let warned = std::mem::take(&mut self.warned);
+
+        if self.questions.is_empty() {
+            if let Some(review) = &mut self.review {
+                let page = self.screen.rows().saturating_sub(3).max(1) as isize;
+                match review.key(key, page) {
+                    Action::Stay => {}
+                    Action::Copy(text) => self.screen.copy(&text)?,
+                    Action::Close => self.review = None,
+                    Action::Follow => {
+                        self.review = None;
+                        self.conversation.written.follow();
+                    }
+                    Action::Jump(piece, line) => {
+                        self.review = None;
+                        self.conversation.written.jump(piece, line);
+                    }
+                }
+                return Ok(false);
+            }
+
+            if let Some(help) = &mut self.help {
+                let written = &mut help.written;
+                match key.code {
+                    KeyCode::Esc | KeyCode::Enter => self.help = None,
+                    KeyCode::Char('c') if control => self.help = None,
+                    KeyCode::Up => written.scroll(-1),
+                    KeyCode::Down => written.scroll(1),
+                    KeyCode::PageUp => written.scroll(-written.page()),
+                    KeyCode::PageDown => written.scroll(written.page()),
+                    KeyCode::Home => written.scroll(isize::MIN),
+                    KeyCode::End => written.follow(),
+                    _ => {}
+                }
+                return Ok(false);
+            }
+
+            if let Some(search) = &mut self.search {
+                match key.code {
+                    KeyCode::Esc => self.search = None,
+                    KeyCode::Char('c') if control => self.search = None,
+                    KeyCode::Up => search.selected = search.selected.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('r') if key.code == KeyCode::Down || control => {
+                        if search
+                            .matches(&self.asked)
+                            .nth(search.selected + 1)
+                            .is_some()
+                        {
+                            search.selected += 1;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let choice = search.matches(&self.asked).nth(search.selected).cloned();
+                        if let Some(text) = choice {
+                            self.search = None;
+                            self.composer.set(text);
+                            self.changed().await?;
+                        }
+                    }
+                    _ => {
+                        if edit(&mut search.query, key) {
+                            search.selected = 0;
+                        }
+                    }
+                }
+                return Ok(false);
+            }
+        }
 
         if control && key.code == KeyCode::Char('c') {
             return self.interrupted(warned).await;
@@ -709,6 +820,15 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         match key.code {
+            KeyCode::Char(letter @ ('f' | 'n')) if key.modifiers == KeyModifiers::CONTROL => {
+                self.review = Some(self.conversation.review(letter == 'f'));
+            }
+            KeyCode::Char('r') if control => self.search = Some(Search::default()),
+            KeyCode::Char('p') if control => self.composer.toggle_pastes(),
+            KeyCode::Char(letter @ ('z' | 'y')) if control => {
+                self.composer.undo(letter == 'y');
+                self.changed().await?;
+            }
             KeyCode::Char('d') if control && self.composer.is_empty() => return Ok(true),
 
             KeyCode::Esc => {
@@ -766,6 +886,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             KeyCode::Home if control => written.scroll(isize::MIN),
             KeyCode::End if control => written.follow(),
             KeyCode::Char('l') if control => self.screen.forget(),
+            KeyCode::Char('o') if control => written.cycle_detail(),
             _ => return false,
         }
 
@@ -813,7 +934,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     /// What was written changed, so what goes with it does.
     async fn changed(&mut self) -> Result<(), Error> {
         self.closed = false;
-        self.recalled = None;
+        if self.recalled.take().is_some() {
+            self.draft.take();
+        }
 
         self.suggest().await
     }
@@ -835,14 +958,17 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         if now < 0 {
-            self.draft = self.composer.text().to_string();
+            self.draft = std::mem::replace(&mut self.composer, Composer::draft());
         }
 
         self.recalled = usize::try_from(to).ok();
 
         match self.recalled {
             Some(at) => self.composer.set(self.asked[at].clone()),
-            None => self.composer.set(std::mem::take(&mut self.draft)),
+            None => {
+                self.composer = std::mem::replace(&mut self.draft, Composer::draft());
+                self.composer.move_to_end();
+            }
         }
 
         // A command brought back is not being written, and its list would
@@ -857,7 +983,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         self.menu = None;
         self.hint = None;
 
-        let text = self.composer.text().to_string();
+        let text = self.composer.text();
 
         if self.closed || !self.composer.at_end() || text.contains('\n') {
             return Ok(());
@@ -874,18 +1000,12 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                 description: command.function.description.clone(),
             });
 
-            self.menu = Menu::of(offered, line, 1);
-
-            if let Some(menu) = &mut self.menu
-                && menu.chosen().is_none()
-            {
-                menu.next();
-            }
+            self.menu = Menu::commands(offered, line);
 
             return Ok(());
         }
 
-        let Some((name, rest)) = commands::written(&text) else {
+        let Some((name, rest)) = commands::written(text) else {
             return Ok(());
         };
 
@@ -1048,6 +1168,11 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             match menu.chosen().map(|chosen| chosen.value.clone()) {
                 Some(chosen) if chosen == typed => {}
 
+                Some(chosen) if menu.at == 1 && !chosen.contains(&typed.to_lowercase()) => {
+                    // A fuzzy match needs a second Enter before it can run.
+                    return self.complete().await;
+                }
+
                 Some(_) => {
                     if self.take_chosen() != Some(true) {
                         return self.complete().await;
@@ -1086,7 +1211,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         // What comes of it is written at the end.
-        self.conversation.written.follow();
+        if text != "/help" {
+            self.conversation.written.follow();
+        }
 
         let command =
             commands::written(&text).map(|(name, rest)| (name.to_string(), rest.to_string()));
@@ -1132,7 +1259,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         self.keep(&text);
 
         if let Some((command, params)) = command {
-            self.conversation.said(&text, &[]);
+            if command.source != Source::Own(Own::Help) {
+                self.conversation.said(&text, &[]);
+            }
 
             return self.order(command, params).await;
         }
@@ -1220,7 +1349,11 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             lines.push(format!("{usage:0$}  {about}", column.unwrap_or(0)));
         }
 
-        self.conversation.answer(&lines.join("\n"));
+        let mut help = Conversation::new(self.screen.width());
+        help.answer(&lines.join("\n"));
+        help.view(self.screen.rows().saturating_sub(1));
+        help.written.scroll(isize::MIN);
+        self.help = Some(help);
     }
 
     /// Takes a key while the person is asked something.
@@ -1306,6 +1439,26 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     fn draw(&mut self) -> Result<(), Error> {
         self.stale = false;
 
+        if self.questions.is_empty()
+            && let Some(review) = &mut self.review
+        {
+            let (lines, cursor) = review.draw(self.screen.width(), self.screen.rows());
+            self.screen.draw(lines, cursor)?;
+            return Ok(());
+        }
+
+        if self.questions.is_empty()
+            && let Some(help) = &mut self.help
+        {
+            let height = self.screen.rows().saturating_sub(1);
+            let mut lines = help.view(height);
+            lines.resize(height, Line::default());
+            lines.push(Line::of("  Help · ↑↓ scroll · esc close", ACCENT));
+            self.screen.draw(lines, (height, 0))?;
+
+            return Ok(());
+        }
+
         let (mut bottom, (row, column)) = self.bottom();
 
         // What does not fit is left out from the top: the cursor, which is
@@ -1348,9 +1501,14 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         let mut lines = vec![Line::default()];
 
         if let Some(working) = self.called.last().or(self.run.as_ref()) {
+            let activity = match self.called.last() {
+                Some(command) => command.name.clone(),
+                None => self.conversation.activity(),
+            };
+
             lines.push(
                 Line::of(format!("{} ", BEATS[self.beat % BEATS.len()]), ACCENT)
-                    .with(&working.name, Style::PLAIN)
+                    .with(activity, Style::PLAIN)
                     .with(
                         format!(" {}s · esc to stop", working.since.elapsed().as_secs()),
                         Style::DIM,
@@ -1359,8 +1517,12 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         // It is over the composer, which so stays where it is.
-        if let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) {
-            lines.extend(menu.lines(most));
+        if self.questions.is_empty() {
+            if let Some(search) = &self.search {
+                lines.extend(search.lines(&self.asked, most.min(8)));
+            } else if let Some(menu) = &self.menu {
+                lines.extend(menu.lines(most));
+            }
         }
 
         let rule = Line::of("─".repeat(width), Style::DIM);
@@ -1379,7 +1541,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         let written = match question {
             Some(_) => &self.reply,
-            None => &self.composer,
+            None => self
+                .search
+                .as_ref()
+                .map_or(&self.composer, |search| &search.query),
         };
 
         let (rows, (row, column)) = written.rows(width.saturating_sub(2));
@@ -1397,7 +1562,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             lines.push(Line::of(mark, ACCENT).with(row, Style::PLAIN));
         }
 
-        if written.is_empty() && question.is_none() {
+        if written.is_empty() && question.is_none() && self.search.is_none() {
             let about = match self.run {
                 Some(_) => "tell it something more",
                 None => "ask for something, or / for the commands",
@@ -1425,6 +1590,28 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             return "enter to answer, esc to leave it without an answer".to_string();
         }
 
+        if self.search.is_some() {
+            return "History · ↑↓ select · enter edit · esc cancel".to_string();
+        }
+
+        if let Some(menu) = &self.menu
+            && menu.at == 1
+            && let Some(entry) = menu.chosen()
+            && let Some(command) = self.commands.find(&entry.value)
+        {
+            let source = match &command.source {
+                Source::Own(_) => "tui",
+                Source::Host => "host",
+                Source::Provider => "provider",
+                Source::Extension(name) => name,
+            };
+            return clean(&format!(
+                "{source} · {} · tab complete · esc close",
+                command.usage()
+            ))
+            .replace('\n', " ");
+        }
+
         if self.warned {
             return "ctrl+c again to leave".to_string();
         }
@@ -1442,6 +1629,12 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         if let Some(context) = self.tally.context() {
             status.push_str(&format!(" · {context}"));
+        }
+
+        let detail = self.conversation.written.detail;
+        let tools = format!(" · ctrl+o tools: {}", detail.label());
+        if crate::text::width(&status) + crate::text::width(&tools) + 2 <= self.screen.width() {
+            status.push_str(&tools);
         }
 
         status
@@ -1463,39 +1656,4 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 /// Reads what the host answered, taking what it does not have as not said.
 fn read<T: DeserializeOwned + Default>(answer: Value) -> T {
     serde_json::from_value(answer).unwrap_or_default()
-}
-
-/// Takes a key that writes, or moves in what is written, and says whether
-/// it is one.
-fn edit(composer: &mut Composer, key: KeyEvent) -> bool {
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
-
-    match key.code {
-        KeyCode::Backspace if control || alt => composer.delete_word(),
-        KeyCode::Backspace => composer.backspace(),
-        KeyCode::Delete => composer.delete(),
-        KeyCode::Left if control || alt => composer.word_left(),
-        KeyCode::Right if control || alt => composer.word_right(),
-        KeyCode::Left => composer.left(),
-        KeyCode::Right => composer.right(),
-        KeyCode::Home => composer.home(),
-        KeyCode::End => composer.end(),
-
-        KeyCode::Char('a') if control => composer.home(),
-        KeyCode::Char('e') if control => composer.end(),
-        KeyCode::Char('u') if control => composer.delete_to_start(),
-        KeyCode::Char('k') if control => composer.delete_to_end(),
-        KeyCode::Char('w') if control => composer.delete_word(),
-        KeyCode::Char('b') if alt => composer.word_left(),
-        KeyCode::Char('f') if alt => composer.word_right(),
-
-        // Windows tells the right Alt, which writes signs such as @, as
-        // both keys at once.
-        KeyCode::Char(each) if control == alt => composer.insert(each.encode_utf8(&mut [0; 4])),
-
-        _ => return false,
-    }
-
-    true
 }

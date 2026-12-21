@@ -1,18 +1,48 @@
 //! Where the person writes.
 
+use std::collections::VecDeque;
+use std::ops::Range;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text::width;
 
+/// Only the main draft has an edit log. Answers can contain secrets.
+#[derive(Debug, Default)]
+struct Edits {
+    undo: VecDeque<Change>,
+    redo: Vec<Change>,
+}
+
+#[derive(Debug)]
+struct Change {
+    start: usize,
+    removed: String,
+    inserted: String,
+    cursor: usize,
+    pastes: Vec<Range<usize>>,
+}
+
 /// A text being written, and where in it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Composer {
     text: String,
     /// The byte the cursor is before, which is never inside a character.
     at: usize,
+    edits: Option<Edits>,
+    pastes: Vec<Range<usize>>,
+    expanded: bool,
 }
 
 impl Composer {
+    pub fn draft() -> Self {
+        Self {
+            edits: Some(Edits::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -21,36 +51,133 @@ impl Composer {
         self.text.is_empty()
     }
 
+    pub fn move_to_end(&mut self) {
+        self.at = self.text.len();
+    }
+
     pub fn at_end(&self) -> bool {
         self.at == self.text.len()
     }
 
     /// Writes `text` in place of everything, with the cursor after it.
     pub fn set(&mut self, text: impl Into<String>) {
-        self.text = text.into();
-        self.at = self.text.len();
+        self.replace(0..self.text.len(), &text.into());
     }
 
     /// Takes the text out, leaving none.
     pub fn take(&mut self) -> String {
         self.at = 0;
+        self.pastes.clear();
+        self.expanded = false;
+        if let Some(edits) = &mut self.edits {
+            *edits = Edits::default();
+        }
 
         std::mem::take(&mut self.text)
     }
 
+    pub fn paste(&mut self, text: &str) {
+        let start = self.at;
+        self.insert(text);
+
+        if text.lines().count() > 8 || text.len() > 1024 {
+            let index = self.pastes.partition_point(|range| range.start < start);
+            self.pastes.insert(index, start..self.at);
+        }
+    }
+
+    pub fn toggle_pastes(&mut self) {
+        if !self.pastes.is_empty() {
+            self.expanded = !self.expanded;
+        }
+    }
+
     pub fn insert(&mut self, text: &str) {
-        self.text.insert_str(self.at, text);
-        self.at += text.len();
+        self.replace(self.at..self.at, text);
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        if self.text[range.clone()] == *text {
+            self.at = range.end;
+            return;
+        }
+
+        if let Some(edits) = &mut self.edits {
+            edits.redo.clear();
+            if edits.undo.len() == 100 {
+                edits.undo.pop_front();
+            }
+
+            edits.undo.push_back(Change {
+                start: range.start,
+                removed: self.text[range.clone()].to_owned(),
+                inserted: text.to_owned(),
+                cursor: self.at,
+                pastes: self.pastes.clone(),
+            });
+        }
+
+        // Editing inside a paste turns it into ordinary visible text.
+        self.pastes.retain_mut(|paste| {
+            if paste.start >= range.end {
+                paste.start = paste.start - range.len() + text.len();
+                paste.end = paste.end - range.len() + text.len();
+                true
+            } else {
+                paste.end <= range.start
+            }
+        });
+
+        self.at = range.start + text.len();
+        self.text.replace_range(range, text);
+    }
+
+    pub fn undo(&mut self, redo: bool) {
+        let Some(edits) = &mut self.edits else {
+            return;
+        };
+        let change = if redo {
+            edits.redo.pop()
+        } else {
+            edits.undo.pop_back()
+        };
+        let Some(mut change) = change else {
+            return;
+        };
+
+        let end = change.start + change.inserted.len();
+        self.text.replace_range(change.start..end, &change.removed);
+        std::mem::swap(&mut self.at, &mut change.cursor);
+        std::mem::swap(&mut self.pastes, &mut change.pastes);
+        std::mem::swap(&mut change.removed, &mut change.inserted);
+
+        if redo {
+            edits.undo.push_back(change);
+        } else {
+            edits.redo.push(change);
+        }
     }
 
     pub fn backspace(&mut self) {
-        self.remove_to(self.before());
+        if !self.expanded
+            && let Some(paste) = self.pastes.iter().find(|paste| paste.end == self.at)
+        {
+            self.remove_to(paste.start);
+        } else {
+            self.remove_to(self.before());
+        }
     }
 
     pub fn delete(&mut self) {
-        let end = self.after();
+        let end = if !self.expanded
+            && let Some(paste) = self.pastes.iter().find(|paste| paste.start == self.at)
+        {
+            paste.end
+        } else {
+            self.after()
+        };
 
-        self.text.replace_range(self.at..end, "");
+        self.replace(self.at..end, "");
     }
 
     pub fn left(&mut self) {
@@ -92,7 +219,7 @@ impl Composer {
     pub fn delete_to_end(&mut self) {
         let end = self.line_end();
 
-        self.text.replace_range(self.at..end, "");
+        self.replace(self.at..end, "");
     }
 
     /// Moves to the line above, and says whether there is one.
@@ -131,6 +258,32 @@ impl Composer {
     /// in them: the row, and the column. A row is cut wherever it is full,
     /// so what is written does not jump from one to another.
     pub fn rows(&self, limit: usize) -> (Vec<String>, (usize, usize)) {
+        if !self.expanded && !self.pastes.is_empty() {
+            let mut preview = Self::default();
+            let mut from = 0;
+            let mut cursor = self.at;
+
+            for range in &self.pastes {
+                if range.start < self.at && self.at < range.end {
+                    continue;
+                }
+
+                preview.text.push_str(&self.text[from..range.start]);
+                let lines = self.text[range.clone()].lines().count();
+                let unit = if lines == 1 { "line" } else { "lines" };
+                let label = format!("[Pasted · {lines} {unit} · ctrl+p]");
+                preview.text.push_str(&label);
+                if self.at >= range.end {
+                    cursor = cursor - range.len() + label.len();
+                }
+                from = range.end;
+            }
+
+            preview.text.push_str(&self.text[from..]);
+            preview.at = cursor;
+            return preview.rows(limit);
+        }
+
         let limit = limit.max(1);
         let mut rows = vec![String::new()];
         let mut used = 0;
@@ -225,9 +378,43 @@ impl Composer {
     }
 
     fn remove_to(&mut self, start: usize) {
-        self.text.replace_range(start..self.at, "");
-        self.at = start;
+        self.replace(start..self.at, "");
     }
+}
+
+/// Takes a key that writes, or moves in what is written, and says whether
+/// it is one.
+pub(crate) fn edit(composer: &mut Composer, key: KeyEvent) -> bool {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+    match key.code {
+        KeyCode::Backspace if control || alt => composer.delete_word(),
+        KeyCode::Backspace => composer.backspace(),
+        KeyCode::Delete => composer.delete(),
+        KeyCode::Left if control || alt => composer.word_left(),
+        KeyCode::Right if control || alt => composer.word_right(),
+        KeyCode::Left => composer.left(),
+        KeyCode::Right => composer.right(),
+        KeyCode::Home => composer.home(),
+        KeyCode::End => composer.end(),
+
+        KeyCode::Char('a') if control => composer.home(),
+        KeyCode::Char('e') if control => composer.end(),
+        KeyCode::Char('u') if control => composer.delete_to_start(),
+        KeyCode::Char('k') if control => composer.delete_to_end(),
+        KeyCode::Char('w') if control => composer.delete_word(),
+        KeyCode::Char('b') if alt => composer.word_left(),
+        KeyCode::Char('f') if alt => composer.word_right(),
+
+        // Windows tells the right Alt, which writes signs such as @, as
+        // both keys at once.
+        KeyCode::Char(each) if control == alt => composer.insert(each.encode_utf8(&mut [0; 4])),
+
+        _ => return false,
+    }
+
+    true
 }
 
 #[cfg(test)]
@@ -240,6 +427,29 @@ mod tests {
         composer.set(text);
 
         composer
+    }
+
+    #[test]
+    fn folded_pastes_follow_edits_and_never_replace_the_text() {
+        let mut draft = Composer::draft();
+        let pasted = "λ\n".repeat(10);
+        draft.paste(&pasted);
+        draft.insert(" — ");
+        draft.paste(&pasted);
+        assert_eq!(draft.rows(100).0[0].matches("[Pasted").count(), 2);
+
+        draft.left();
+        draft.insert("!");
+        assert_eq!(draft.rows(100).0[0].matches("[Pasted").count(), 1);
+        draft.undo(false);
+        draft.move_to_end();
+        assert_eq!(draft.rows(100).0[0].matches("[Pasted").count(), 2);
+
+        draft.insert("?");
+        draft.undo(true);
+        assert_eq!(draft.take(), format!("{pasted} — {pasted}?"));
+        draft.undo(false);
+        assert!(draft.is_empty());
     }
 
     #[test]

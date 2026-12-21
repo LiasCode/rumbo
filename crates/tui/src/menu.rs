@@ -4,6 +4,7 @@
 use crossterm::style::Color;
 use rumbo_client::wire::Item;
 
+use crate::composer::Composer;
 use crate::text::{Line, Style, clean, width};
 
 /// How many of them are shown at once, when there is room.
@@ -36,9 +37,23 @@ impl Menu {
     /// with it first, or nothing when none does. While nothing is typed of
     /// a value none is chosen, so one is not taken by mistake.
     pub fn of(items: impl IntoIterator<Item = Item>, typed: &str, at: usize) -> Option<Self> {
+        Self::matching(items, typed, at, false)
+    }
+
+    pub fn commands(items: impl IntoIterator<Item = Item>, typed: &str) -> Option<Self> {
+        Self::matching(items, typed, 1, true)
+    }
+
+    fn matching(
+        items: impl IntoIterator<Item = Item>,
+        typed: &str,
+        at: usize,
+        commands: bool,
+    ) -> Option<Self> {
         let typed = typed.to_lowercase();
         let mut starting = Vec::new();
         let mut having = Vec::new();
+        let mut approximate = Vec::new();
 
         for item in items {
             let value = item.value.to_lowercase();
@@ -54,18 +69,29 @@ impl Menu {
                 value: item.value,
             };
 
-            if value.starts_with(&typed) {
+            if commands && value == typed {
+                starting.insert(0, entry);
+            } else if value.starts_with(&typed) {
                 starting.push(entry);
             } else if value.contains(&typed) || item.label.to_lowercase().contains(&typed) {
                 having.push(entry);
+            } else if commands {
+                let mut letters = value.chars();
+                if typed
+                    .chars()
+                    .all(|wanted| letters.any(|letter| letter == wanted))
+                {
+                    approximate.push(entry);
+                }
             }
         }
 
         starting.append(&mut having);
+        starting.append(&mut approximate);
 
         (!starting.is_empty()).then(|| Self {
             entries: starting,
-            chosen: (!typed.is_empty()).then_some(0),
+            chosen: (commands || !typed.is_empty()).then_some(0),
             at,
         })
     }
@@ -134,6 +160,41 @@ impl Menu {
             };
 
             lines.push(Line::of(place, Style::DIM));
+        }
+
+        lines
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Search {
+    pub query: Composer,
+    pub selected: usize,
+}
+
+impl Search {
+    pub fn matches<'a>(&self, asked: &'a [String]) -> impl Iterator<Item = &'a String> {
+        let query = self.query.text().to_lowercase();
+        asked
+            .iter()
+            .filter(move |text| query.is_empty() || text.to_lowercase().contains(&query))
+    }
+
+    pub fn lines(&self, asked: &[String], limit: usize) -> Vec<Line> {
+        let first = (self.selected + 1).saturating_sub(limit);
+        let mut lines = Vec::new();
+        for (index, text) in self.matches(asked).enumerate().skip(first).take(limit) {
+            let preview = clean(text).replace('\n', " ↵ ");
+            let line = if index == self.selected {
+                Line::of("› ", CHOSEN).with(preview, Style::BOLD)
+            } else {
+                Line::of(format!("  {preview}"), Style::DIM)
+            };
+            lines.push(line);
+        }
+
+        if lines.is_empty() {
+            lines.push(Line::of("  No matching messages", Style::DIM));
         }
 
         lines

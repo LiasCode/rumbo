@@ -1,17 +1,17 @@
 //! The conversation as lines of the terminal: what the person said, what
 //! the model answers as it comes, and the tools it calls.
 
+use std::time::Instant;
+
 use crossterm::style::Color;
 use rumbo_client::subject;
 use serde_json::Value;
 
 use crate::markdown::{Block, Markdown};
+use crate::review::{Mark, Review};
 use crate::text::{Line, Style, clean};
+use crate::tool::Tool;
 use crate::transcript::{Piece, Transcript};
-
-/// How much of what a tool returned is shown. The model has all of it, and
-/// so does the session.
-const RESULT_LINES: usize = 4;
 
 const PERSON: Style = Style {
     bold: true,
@@ -29,6 +29,7 @@ enum Last {
     #[default]
     Nothing,
     Notice,
+    Tool,
     Block,
 }
 
@@ -40,6 +41,7 @@ struct Call {
     subject: String,
     /// What it says it is doing.
     progress: String,
+    since: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -67,9 +69,17 @@ impl Conversation {
 
     /// The part in view when there is room for `height` rows.
     pub fn view(&mut self, height: usize) -> Vec<Line> {
-        let unfinished = self.unfinished();
+        let unfinished: Vec<_> = self
+            .unfinished()
+            .iter()
+            .flat_map(|piece| piece.rows(self.written.width(), self.written.detail))
+            .collect();
 
         self.written.view(&unfinished, height)
+    }
+
+    pub fn review(&self, searching: bool) -> Review {
+        self.written.review(&self.unfinished(), searching)
     }
 
     /// What the conversation is, which everything else is set apart from.
@@ -83,13 +93,14 @@ impl Conversation {
         self.apart();
 
         let text = clean(text);
-        let mut first = Line::of("> ", PERSON);
+        let mut mark = Mark::User;
 
         for line in text.lines().chain(files.iter().map(String::as_str)) {
             let line = Line::of(line, Style::BOLD);
 
-            self.written.push(Piece::folded(first, line, 0));
-            first = Line::of(UNDER, Style::PLAIN);
+            self.written
+                .push(Piece::folded(Line::of("▌ ", PERSON), line, 0).marked(mark));
+            mark = Mark::None;
         }
     }
 
@@ -167,7 +178,7 @@ impl Conversation {
         self.blank = 0;
     }
 
-    pub fn tool_started(&mut self, name: &str, args: Option<&Value>) {
+    pub fn tool_started(&mut self, name: &str, args: Option<&Value>, live: bool) {
         self.end_text();
 
         // A tool that is not known for what it is called on is shown with
@@ -181,6 +192,7 @@ impl Conversation {
             name: clean(name),
             subject: clean(&subject(args).or_else(given).unwrap_or_default()),
             progress: String::new(),
+            since: live.then(Instant::now),
         });
     }
 
@@ -206,53 +218,49 @@ impl Conversation {
                 name: clean(name),
                 subject: String::new(),
                 progress: String::new(),
+                since: None,
             },
         };
 
-        let color = if failed { Color::Red } else { Color::Green };
-
-        self.apart();
-        self.written
-            .push(Piece::cut(called_line(&call, Style::color(color))));
-
-        let result = clean(result);
-        let lines: Vec<&str> = result.trim_matches('\n').lines().collect();
-
-        if lines.iter().all(|line| line.trim().is_empty()) {
-            self.under("(nothing)", true);
-
-            return;
+        let mark = if failed {
+            Line::of("✗ ", Style::color(Color::Red))
+        } else {
+            Line::of("✓ ", Style::color(Color::Green))
+        };
+        let mut heading = called_line(&call, mark);
+        if let Some(since) = call.since {
+            let seconds = since.elapsed().as_secs();
+            if seconds > 0 {
+                heading.push(format!(" · {seconds}s"), Style::DIM);
+            }
         }
 
-        for (index, line) in lines.iter().take(RESULT_LINES).enumerate() {
-            self.under(line.trim_end(), index == 0);
-        }
-
-        match lines.len().saturating_sub(RESULT_LINES) {
-            0 => {}
-            1 => self.under("… 1 more line", false),
-            more => self.under(&format!("… {more} more lines"), false),
-        }
+        self.completed(Tool::new(heading, result, failed, name == "read"));
     }
 
-    /// A line of what a tool returned, under its call.
-    fn under(&mut self, text: &str, first: bool) {
-        let start = match first {
-            true => RESULT.to_string(),
-            false => " ".repeat(RESULT.chars().count()),
-        };
+    fn completed(&mut self, tool: Tool) {
+        if self.last != Last::Tool {
+            self.apart();
+        }
 
-        self.written
-            .push(Piece::cut(Line::of(format!("{start}{text}"), Style::DIM)));
+        self.written.push(Piece::tool(tool));
+        self.last = Last::Tool;
+    }
+
+    pub fn activity(&self) -> String {
+        match self.calls.as_slice() {
+            [one] => format!("running {}", one.name),
+            [_, _, ..] => format!("running {} tools", self.calls.len()),
+            [] if self.speaking || !self.partial.is_empty() => "responding".to_string(),
+            [] => "working".to_string(),
+        }
     }
 
     /// Says that the tools that did not return will not.
     pub fn stop_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
-            self.apart();
-            self.written
-                .push(Piece::cut(called_line(&call, Style::DIM)));
-            self.under("did not return", true);
+            let heading = called_line(&call, Line::of("– ", Style::DIM));
+            self.completed(Tool::new(heading, "did not return", true, false));
         }
     }
 
@@ -263,7 +271,7 @@ impl Conversation {
 
     /// Something that went wrong.
     pub fn error(&mut self, text: &str) {
-        self.told(text, Style::color(Color::Red));
+        self.write_notice(text, Style::color(Color::Red), Mark::Error);
     }
 
     /// What was asked of rumbo, the provider, or an extension, as it says
@@ -275,9 +283,13 @@ impl Conversation {
     /// Lines that go on from the ones before when those are of the same
     /// kind, so what one thing says in several pieces reads as one.
     fn told(&mut self, text: &str, style: Style) {
+        self.write_notice(text, style, Mark::None);
+    }
+
+    fn write_notice(&mut self, text: &str, style: Style, mut mark: Mark) {
         self.end_text();
 
-        if self.last == Last::Block {
+        if matches!(self.last, Last::Block | Last::Tool) {
             self.written.push(Piece::default());
         }
 
@@ -290,7 +302,8 @@ impl Conversation {
             let first = Line::of(UNDER, style);
 
             self.written
-                .push(Piece::folded(first, Line::of(line, style), blank));
+                .push(Piece::folded(first, Line::of(line, style), blank).marked(mark));
+            mark = Mark::None;
         }
     }
 
@@ -307,7 +320,7 @@ impl Conversation {
 
     /// What is not finished: the line the model is writing, and the tools
     /// it waits for.
-    fn unfinished(&self) -> Vec<Line> {
+    fn unfinished(&self) -> Vec<Piece> {
         // A preview must not advance the table or the language parser.
         let mut preview = self.markdown.clone();
         let mut blocks = Vec::new();
@@ -317,9 +330,15 @@ impl Conversation {
         blocks.extend(preview.finish());
         let mut pieces = self.spoken(blocks);
 
-        for call in &self.calls {
+        if !self.calls.is_empty() && self.last != Last::Tool {
             pieces.push(Piece::default());
-            pieces.push(Piece::cut(called_line(call, Style::DIM)));
+        }
+
+        for call in &self.calls {
+            pieces.push(Piece::cut(called_line(
+                call,
+                Line::of("◌ ", Style::color(Color::Cyan)),
+            )));
 
             if !call.progress.is_empty() {
                 let progress = format!("{RESULT}{}", call.progress);
@@ -329,14 +348,11 @@ impl Conversation {
         }
 
         pieces
-            .iter()
-            .flat_map(|piece| piece.rows(self.written.width()))
-            .collect()
     }
 }
 
-fn called_line(call: &Call, bullet: Style) -> Line {
-    let line = Line::of(BULLET, bullet).with(&call.name, Style::BOLD);
+fn called_line(call: &Call, mark: Line) -> Line {
+    let line = mark.with(&call.name, Style::BOLD);
 
     if call.subject.is_empty() {
         return line;

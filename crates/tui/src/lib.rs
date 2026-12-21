@@ -17,9 +17,11 @@ mod composer;
 mod conversation;
 mod markdown;
 mod menu;
+mod review;
 mod screen;
 mod terminal;
 mod text;
+mod tool;
 mod transcript;
 
 pub use app::{Terminal, run};

@@ -16,6 +16,7 @@ pub(crate) struct Style {
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
+    pub reverse: bool,
 }
 
 impl Style {
@@ -24,6 +25,7 @@ impl Style {
         bold: false,
         dim: false,
         italic: false,
+        reverse: false,
     };
 
     pub const DIM: Self = Self {
@@ -60,6 +62,10 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    pub fn plain(&self) -> String {
+        self.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
     pub fn of(text: impl Into<String>, style: Style) -> Self {
         Self::default().with(text, style)
     }
