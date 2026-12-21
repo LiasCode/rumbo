@@ -2,11 +2,6 @@
 
 A minimal agent harness written in Rust, extensible by design.
 
-> [!NOTE]
-> `main` now holds the Rust release candidate. If you are switching from
-> [the last Go release](https://github.com/LiasCode/rumbo/tree/v0.14.0),
-> see [what is not there yet](#what-is-not-there-yet).
-
 rumbo gives the model four tools of its own (`read`, `write`, `edit`, and
 the system's shell) and a short system prompt. It has no plan mode, no
 subagents, and no permission prompts: a shell reaches everything else, and
@@ -21,37 +16,32 @@ an extension, and [docs/plugins.md](docs/plugins.md) how to write a plugin.
 
 ## Install
 
-The installers download a published binary from [GitHub Releases](https://github.com/LiasCode/rumbo/releases)
-and verify it against the release's `SHA256SUMS`. No Rust, Go or administrator
-rights are needed. They support Linux, macOS and Windows on AMD64 and ARM64.
-
-**Until the first stable Rust release, select a published candidate explicitly.**
-Omit `RUMBO_VERSION` for the latest stable release. A draft is not public.
+The installers download the latest stable binary from [GitHub Releases](https://github.com/LiasCode/rumbo/releases)
+and verify it against the release's `SHA256SUMS`. They support Linux, macOS
+and Windows on AMD64 and ARM64. No compiler or administrator rights are needed.
 
 Linux and macOS (requires `curl`, `tar` and `sha256sum` or `shasum`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LiasCode/rumbo/main/install.sh | RUMBO_VERSION=0.15.0-rc.3 sh
+curl -fsSL https://raw.githubusercontent.com/LiasCode/rumbo/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-$env:RUMBO_VERSION = '0.15.0-rc.3'
 irm https://raw.githubusercontent.com/LiasCode/rumbo/main/install.ps1 | iex
-Remove-Item Env:RUMBO_VERSION
 $env:Path = "$env:LOCALAPPDATA\Programs\rumbo;$env:Path"
 ```
 
-Those `PATH` changes last for this terminal. Put the same directory first in
-your shell profile or Windows user Path to keep it ahead of an older Go
-installation. Check `rumbo version` before starting a session. The installers
-replace the binary at that location, not your configuration or sessions.
+Those `PATH` changes last for this terminal. Add the directory to your
+shell profile or Windows user Path to make the change permanent. The
+installers replace the binary, not your configuration or sessions.
 
 ```sh
+rumbo version                # check the installed version
 rumbo update                 # latest stable release
-rumbo update 0.15.0-rc.3     # a specific published release
+rumbo update 0.15.0          # a specific published release
 ```
 
 `rumbo update` uses the installer built into the program and only replaces
@@ -64,8 +54,7 @@ binaries in the locations above. You can also rerun the installer.
   `shasum -a 256` or `Get-FileHash`, then extract `rumbo` (`rumbo.exe` on
   Windows) into a directory on your `PATH`.
 - **Cargo:** install from the repository with a current Rust toolchain.
-  Repeat with `--force` to reinstall. Add `--tag v0.15.0-rc.3` for that tag
-  once published.
+  Repeat with `--force` to reinstall. Add `--tag v0.15.0` to build that release.
 
 ```sh
 cargo install --git https://github.com/LiasCode/rumbo.git --locked rumbo-cli
@@ -76,11 +65,8 @@ From a local checkout, use `cargo install --path crates/cli --locked` or
 
 ## Use it
 
-To try the Rust candidate alongside Go, run it by path. For a separate
-profile, set `RUMBO_HOME` to an empty directory and unset `RUMBO_CONFIG`,
-`RUMBO_DATA` and `RUMBO_AMBIENT_DIR`. Start the terminal UI with `-f tui`,
-not `attach tui`. Anthropic's `ant auth login` profile is not read; use
-`/login`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`.
+For a separate profile, set `RUMBO_HOME` to an empty directory and unset
+`RUMBO_CONFIG`, `RUMBO_DATA` and `RUMBO_AMBIENT_DIR`.
 
 [The evaluation set](evals/README.md) compares builds on the same ten
 projects. Its self-test needs no account. A version tag matching `Cargo.toml`
@@ -102,12 +88,13 @@ rumbo skills                # the skills the model is told of here
 rumbo help                  # the flags
 ```
 
-At a terminal that front end is `tui`. It takes the whole of it, with the
-conversation as it happens and a composer under it: write what you want, or
-`/` for the commands, which are what rumbo, the provider, and the extensions
-offer, such as `/use` to change the model. Write while it works to tell it
-something more, press Esc to stop it, and go back through the conversation
-with PgUp or the mouse's wheel. `/help` says the rest.
+At a terminal the default front end is `tui`. You can also select it with
+`rumbo -f tui`. It shows the conversation as it happens, with a composer
+under it. It highlights code by language and fits Markdown tables to the
+terminal width. Type `/` for commands such as `/use` to change the model.
+Write while it works to tell it something more, press Esc to stop it, and
+scroll through the conversation with PgUp or the mouse's wheel. `/help`
+says the rest.
 
 Without a terminal it is `plain`, which writes the model's answer to stdout
 and what happens meanwhile to stderr, so it fits a pipe or a script:
@@ -156,10 +143,8 @@ rumbo provider set chatgpt model=<model>
 
 `rumbo frontend` and `rumbo extension` do the same for those, and a front
 end can do it, too. What is chosen is kept in `config.yaml`, in rumbo's
-directory: `RUMBO_HOME`, or `.rumbo` in your home directory. It is the file
-the rumbo written in Go keeps, with its sessions and its plugins, so both
-work with the same ones. You can edit it, and what you wrote in it stays as
-you wrote it:
+directory: `RUMBO_HOME`, or `.rumbo` in your home directory. Sessions and
+plugins live there too. You can edit `config.yaml` directly:
 
 ```yaml
 system:
@@ -245,4 +230,4 @@ make check
 
 It checks formatting, lints for Linux, macOS, and Windows, runs the tests,
 and builds in release mode. On Linux it needs a C compiler for cryptography.
-Only Linux is tried by hand; macOS and Windows are tested in CI.
+CI tests all three systems. Linux and Windows have also been tested by hand.

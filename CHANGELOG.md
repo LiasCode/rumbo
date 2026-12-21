@@ -5,6 +5,22 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+## 0.15.0 (2026-12-21)
+
+- Install native binaries for Linux, macOS and Windows on AMD64 and ARM64
+  with `install.sh` or `install.ps1`. Use `rumbo update` to get the latest
+  stable release.
+- The Rust harness works with existing sessions, configuration and plugins.
+  Start the full-screen terminal UI with `rumbo -f tui`. It shows one
+  session at a time.
+- The terminal UI highlights fenced code by language, aligns Markdown
+  tables as the terminal changes width, and distinguishes headings, lists,
+  tasks and quotes while answers stream in.
+- Session listing and log output read one entry at a time. An interrupted
+  write no longer makes a session unreadable if it cuts a UTF-8 character.
+- The `computer` tool is not available. For Anthropic, use `/login` or
+  the environment instead of an `ant auth login` profile.
+
 ## 0.15.0-rc.3
 
 - Install a native binary with `install.sh` or `install.ps1` and switch
