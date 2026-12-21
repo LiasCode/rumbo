@@ -55,6 +55,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.2"
 tokio-util = "0.7.20"
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 url = "2.5.9"

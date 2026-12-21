@@ -5,7 +5,7 @@ use crossterm::style::Color;
 use rumbo_client::subject;
 use serde_json::Value;
 
-use crate::markdown::{Markdown, Shown};
+use crate::markdown::{Block, Markdown};
 use crate::text::{Line, Style, clean};
 use crate::transcript::{Piece, Transcript};
 
@@ -106,23 +106,22 @@ impl Conversation {
 
     /// A line of the model's that is whole.
     fn line(&mut self, line: &str) {
+        let blocks = self.markdown.push(line);
+        self.write_blocks(blocks);
+
         if line.trim().is_empty() {
             self.blank += usize::from(self.speaking);
+        }
+    }
 
+    fn write_blocks(&mut self, blocks: impl IntoIterator<Item = Block>) {
+        let pieces = self.spoken(blocks);
+        if pieces.is_empty() {
             return;
         }
 
-        let Some(shown) = self.markdown.line(line) else {
-            return;
-        };
-
-        let pieces = self.spoken(shown);
-
-        if !self.speaking {
-            self.last = Last::Block;
-            self.speaking = true;
-        }
-
+        self.last = Last::Block;
+        self.speaking = true;
         self.blank = 0;
 
         for piece in pieces {
@@ -130,19 +129,28 @@ impl Conversation {
         }
     }
 
-    /// A line of the model's as it goes after what there is.
-    fn spoken(&self, shown: Shown) -> Vec<Piece> {
-        let (apart, first) = match self.speaking {
-            true => (self.blank, Line::of(UNDER, Style::PLAIN)),
-            false => (
-                usize::from(self.last != Last::Nothing),
-                Line::of(BULLET, Style::PLAIN),
-            ),
-        };
+    fn spoken(&self, blocks: impl IntoIterator<Item = Block>) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for block in blocks {
+            let start = !self.speaking && pieces.is_empty();
+            if pieces.is_empty() {
+                let apart = if start {
+                    usize::from(self.last != Last::Nothing)
+                } else {
+                    self.blank
+                };
+                pieces.resize(apart, Piece::default());
+            }
 
-        let mut pieces = vec![Piece::default(); apart];
-
-        pieces.push(Piece::folded(first, shown.line, shown.hang));
+            let mut first = Line::of(if start { BULLET } else { UNDER }, Style::PLAIN);
+            pieces.push(match block {
+                Block::Text(shown) => {
+                    first.spans.extend(shown.prefix.spans);
+                    Piece::folded(first, shown.line, 0)
+                }
+                Block::Table(table) => Piece::table(first, table),
+            });
+        }
 
         pieces
     }
@@ -152,6 +160,8 @@ impl Conversation {
         let partial = std::mem::take(&mut self.partial);
 
         self.line(&clean(&partial));
+        let last = self.markdown.finish();
+        self.write_blocks(last);
         self.markdown = Markdown::default();
         self.speaking = false;
         self.blank = 0;
@@ -298,12 +308,14 @@ impl Conversation {
     /// What is not finished: the line the model is writing, and the tools
     /// it waits for.
     fn unfinished(&self) -> Vec<Line> {
-        let mut pieces = Vec::new();
-        let partial = clean(&self.partial);
-
-        if !partial.trim().is_empty() {
-            pieces = self.spoken(self.markdown.unfinished(&partial));
+        // A preview must not advance the table or the language parser.
+        let mut preview = self.markdown.clone();
+        let mut blocks = Vec::new();
+        if !self.partial.is_empty() {
+            blocks = preview.push(&clean(&self.partial));
         }
+        blocks.extend(preview.finish());
+        let mut pieces = self.spoken(blocks);
 
         for call in &self.calls {
             pieces.push(Piece::default());

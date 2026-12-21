@@ -323,7 +323,7 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
                  \n\
                  ● Let me look at what the test says of it first.\n\
                  \n\
-                 \x20 - one\n\
+                 \x20 • one\n\
                  \n\
                  ● bash cargo test\n\
                  \x20 ⎿  1\n\
@@ -356,6 +356,78 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
 }
 
 #[tokio::test]
+async fn markdown_keeps_its_columns_while_streaming_and_after_a_resize() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "plan"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+
+        let text = "# Plan\n> **Note**\n```rust\nlet x = 1;\n```\n- [x] Run `cargo` tests";
+        host.event(run, json!({"type": "text", "text": text})).await;
+        person
+            .sees("● Plan\n  ▎ Note\n  │ let x = 1;\n  ✓ Run cargo tests")
+            .await;
+
+        host.ended(run, "done").await;
+        person
+            .events
+            .send(Event::Resize(17, ROWS.get()))
+            .await
+            .unwrap();
+        person.sees("  ✓ Run cargo\n    tests").await;
+        person
+            .events
+            .send(Event::Resize(COLUMNS.get(), ROWS.get()))
+            .await
+            .unwrap();
+        person.sees("  ✓ Run cargo tests").await;
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn a_streamed_table_is_folded_again_with_the_transcript() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "results"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+
+        host.event(run, json!({"type": "text", "text": "Name | Count\n"}))
+            .await;
+        person.sees("● Name | Count").await;
+        let text = ":--- | ---:\n**unit** tests | `42`";
+        host.event(run, json!({"type": "text", "text": text})).await;
+        let wide = "● Name       │ Count\n  ───────────┼──────\n  unit tests │    42";
+        person.sees(wide).await;
+
+        host.ended(run, "done").await;
+        person
+            .events
+            .send(Event::Resize(16, ROWS.get()))
+            .await
+            .unwrap();
+        person
+            .sees("● Name  │ Count\n  ──────┼──────\n  unit  │    42\n  tests │")
+            .await;
+        person
+            .events
+            .send(Event::Resize(COLUMNS.get(), ROWS.get()))
+            .await
+            .unwrap();
+        person.sees(wide).await;
+
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
 async fn the_conversation_is_gone_through_while_it_goes_on() {
     let (ended, _) = stage(async |mut host: Host, person: Person| {
         host.hello(json!({"objective": "count"})).await;
@@ -372,35 +444,35 @@ async fn the_conversation_is_gone_through_while_it_goes_on() {
 
         // The last of it is in view as it comes.
         host.event(run, counted(1, 50)).await;
-        person.sees("- n50\n\n").await;
+        person.sees("• n50\n\n").await;
         assert!(!person.shown.now().contains("n20\n"));
 
         person.turns(MouseEventKind::ScrollUp).await;
-        person.sees("- n47\n  ↓ 3 more").await;
+        person.sees("• n47\n  ↓ 3 more").await;
         person.press(KeyCode::PageUp).await;
-        person.sees("- n31\n  ↓ 19 more").await;
+        person.sees("• n31\n  ↓ 19 more").await;
 
         // What comes meanwhile does not move what the person reads.
         host.event(run, counted(51, 60)).await;
-        person.sees("- n31\n  ↓ 29 more").await;
+        person.sees("• n31\n  ↓ 29 more").await;
 
         person.press_with(CONTROL, KeyCode::Home).await;
         person
             .waits("the start", |now| now.starts_with("  rumbo in /work\n"))
             .await;
         person.press(KeyCode::PageDown).await;
-        person.sees("- n30\n  ↓ 30 more").await;
+        person.sees("• n30\n  ↓ 30 more").await;
 
         // Back at the end, what comes is in view again.
         person.press_with(CONTROL, KeyCode::End).await;
-        person.sees("- n60\n\n").await;
+        person.sees("• n60\n\n").await;
         host.event(run, counted(61, 61)).await;
-        person.sees("- n61\n\n").await;
+        person.sees("• n61\n\n").await;
 
         // So it is once the person says something.
         person.turns(MouseEventKind::ScrollUp).await;
         person.turns(MouseEventKind::ScrollDown).await;
-        person.sees("- n61\n\n").await;
+        person.sees("• n61\n\n").await;
         person.press(KeyCode::PageUp).await;
         person.sees("more · ctrl+end").await;
         person.says("enough").await;

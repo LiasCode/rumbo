@@ -1,71 +1,117 @@
-//! The little of Markdown that is worth a look of its own in a terminal:
-//! headings, code, bold, and italics. The rest is shown as it is written,
-//! which is how Markdown is meant to be read.
+//! Markdown that can be shown one line at a time as the answer arrives.
+
+mod syntax;
+mod table;
+
+use std::sync::Arc;
 
 use crossterm::style::Color;
 
+use syntax::Syntax;
+pub(crate) use table::Table;
+
 use crate::text::{Line, Style};
 
+const ACCENT: Style = Style::color(Color::Magenta);
 const CODE: Style = Style::color(Color::Cyan);
 
 /// Reads a text a line at a time, which is how it comes.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Markdown {
     /// The fence the block of code it is in was opened with.
     fence: Option<String>,
+    syntax: Option<Box<Syntax>>,
+    pending: Option<Pending>,
 }
 
-/// A line, and how far what it folds into starts under it, so the text of
-/// an item of a list stays in its column.
-#[derive(Debug, PartialEq)]
+/// A line with pipes is ordinary text until a divider confirms the table.
+#[derive(Debug, Clone)]
+enum Pending {
+    Header(String),
+    Table(Arc<Table>),
+}
+
+pub(crate) enum Block {
+    Text(Shown),
+    Table(Arc<Table>),
+}
+
+/// The prefix stays outside the text so folded rows align with its start.
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Shown {
+    pub prefix: Line,
     pub line: Line,
-    pub hang: usize,
 }
 
 impl Markdown {
+    pub fn push(&mut self, text: &str) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        match &mut self.pending {
+            Some(Pending::Header(header)) => {
+                if let Some(table) = Table::new(header, text) {
+                    self.pending = Some(Pending::Table(Arc::new(table)));
+                    return blocks;
+                }
+            }
+            Some(Pending::Table(table)) => {
+                if Arc::make_mut(table).push(text) {
+                    return blocks;
+                }
+            }
+            None => {}
+        }
+
+        blocks.extend(self.finish());
+        if self.fence.is_none() && text.contains('|') && fence(text).is_none() {
+            self.pending = Some(Pending::Header(text.to_owned()));
+        } else if !text.trim().is_empty()
+            && let Some(shown) = self.line(text)
+        {
+            blocks.push(Block::Text(shown));
+        }
+
+        blocks
+    }
+
+    pub fn finish(&mut self) -> Option<Block> {
+        match self.pending.take()? {
+            Pending::Header(header) => Some(Block::Text(self.shown(&header))),
+            Pending::Table(table) => Some(Block::Table(table)),
+        }
+    }
+
     /// How the next line of the text is shown. A line that only opens or
     /// closes a block of code is not.
-    pub fn line(&mut self, written: &str) -> Option<Shown> {
+    fn line(&mut self, written: &str) -> Option<Shown> {
         let opened = fence(written);
 
         match (&self.fence, opened) {
             (Some(open), Some(mark)) if mark.starts_with(open) && written.trim() == mark => {
                 self.fence = None;
+                self.syntax = None;
 
                 return None;
-            }
-
-            (Some(_), _) => {
-                return Some(Shown {
-                    line: Line::of(format!("  {written}"), CODE),
-                    hang: 0,
-                });
             }
 
             (None, Some(mark)) => {
                 self.fence = Some(mark.to_string());
+                self.syntax = Syntax::new(&written.trim_start()[mark.len()..]).map(Box::new);
 
                 return None;
             }
 
-            (None, None) => {}
+            _ => {}
+        }
+
+        if self.fence.is_some() {
+            let line = self.syntax.as_mut().and_then(|syntax| syntax.line(written));
+            return Some(Shown {
+                prefix: Line::of("│ ", Style::DIM),
+                line: line.unwrap_or_else(|| Line::of(written, CODE)),
+            });
         }
 
         Some(self.shown(written))
-    }
-
-    /// How a line that did not end yet is shown, which changes nothing of
-    /// how the next ones are.
-    pub fn unfinished(&self, written: &str) -> Shown {
-        if self.fence.is_some() {
-            return Shown {
-                line: Line::of(format!("  {written}"), CODE),
-                hang: 0,
-            };
-        }
-
-        self.shown(written)
     }
 
     fn shown(&self, written: &str) -> Shown {
@@ -78,14 +124,30 @@ impl Markdown {
 
             for span in &mut line.spans {
                 span.style.bold = true;
+                if level <= 2 && span.style.color.is_none() {
+                    span.style.color = ACCENT.color;
+                }
             }
 
-            return Shown { line, hang: 0 };
+            return Shown {
+                line,
+                ..Shown::default()
+            };
         }
 
+        let mut prefix = Line::of(&written[..written.len() - text.len()], Style::PLAIN);
+        let text = if let Some(quote) = text.strip_prefix("> ") {
+            prefix.push("▎ ", ACCENT);
+            quote
+        } else {
+            text
+        };
+
+        let body = item(text, &mut prefix);
+
         Shown {
-            line: inline(written.trim_end()),
-            hang: marker(written),
+            prefix,
+            line: inline(body.trim_end()),
         }
     }
 }
@@ -106,26 +168,36 @@ fn fence(written: &str) -> Option<&str> {
     None
 }
 
-/// How many columns the mark of an item of a list takes, with the blanks
-/// before it.
-fn marker(written: &str) -> usize {
-    let text = written.trim_start();
-    let blank = written.len() - text.len();
+/// Keep the number of an ordered item, but use one bullet for all lists.
+fn item<'a>(text: &'a str, prefix: &mut Line) -> &'a str {
+    if let Some(body) = text
+        .strip_prefix(['-', '*', '+'])
+        .and_then(|rest| rest.strip_prefix(' '))
+    {
+        if let Some(task) = body
+            .strip_prefix("[x] ")
+            .or_else(|| body.strip_prefix("[X] "))
+        {
+            prefix.push("✓ ", Style::color(Color::Green));
+            return task;
+        }
 
-    if text.starts_with("- ") || text.starts_with("* ") || text.starts_with("+ ") {
-        return blank + 2;
+        if let Some(task) = body.strip_prefix("[ ] ") {
+            prefix.push("□ ", ACCENT);
+            return task;
+        }
+
+        prefix.push("• ", ACCENT);
+        return body;
     }
 
-    let digits = text.len()
-        - text
-            .trim_start_matches(|each: char| each.is_ascii_digit())
-            .len();
-
-    if digits > 0 && text[digits..].starts_with(". ") {
-        return blank + digits + 2;
+    let rest = text.trim_start_matches(|each: char| each.is_ascii_digit());
+    if rest.len() < text.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
+        prefix.push(&text[..text.len() - rest.len() + 2], ACCENT);
+        return &rest[2..];
     }
 
-    blank
+    text
 }
 
 /// The pieces of a line. What opens and is not closed is as it is written.
@@ -193,7 +265,16 @@ mod tests {
 
         assert_eq!(
             line("## The plan of `a`"),
-            Some(Line::of("The plan of ", Style::BOLD).with("a", Style { bold: true, ..CODE }))
+            Some(
+                Line::of(
+                    "The plan of ",
+                    Style {
+                        bold: true,
+                        ..ACCENT
+                    }
+                )
+                .with("a", Style { bold: true, ..CODE })
+            )
         );
 
         assert_eq!(
@@ -219,9 +300,9 @@ mod tests {
         let code = |text: &str| Some(Line::of(text, CODE));
         let mut line = |written: &str| markdown.line(written).map(|shown| shown.line);
 
-        assert_eq!(line("````rust"), None);
-        assert_eq!(line("# not **a** title"), code("  # not **a** title"));
-        assert_eq!(line("```"), code("  ```"));
+        assert_eq!(line("````unknown-language"), None);
+        assert_eq!(line("# not **a** title"), code("# not **a** title"));
+        assert_eq!(line("```"), code("```"));
         assert_eq!(line("````"), None);
         assert_eq!(line("after"), Some(Line::of("after", Style::PLAIN)));
     }
@@ -230,8 +311,15 @@ mod tests {
     fn the_text_of_an_item_stays_in_its_column() {
         let markdown = Markdown::default();
 
-        assert_eq!(markdown.unfinished("  - one").hang, 4);
-        assert_eq!(markdown.unfinished("12. twelve").hang, 4);
-        assert_eq!(markdown.unfinished("2026 was").hang, 0);
+        assert_eq!(markdown.shown("  - one").prefix.width(), 4);
+        assert_eq!(markdown.shown("12. twelve").prefix.width(), 4);
+        assert_eq!(markdown.shown("2026 was").prefix.width(), 0);
+        assert_eq!(
+            markdown.shown("> * [ ] **test**"),
+            Shown {
+                prefix: Line::of("▎ □ ", ACCENT),
+                line: Line::of("test", Style::BOLD),
+            }
+        );
     }
 }

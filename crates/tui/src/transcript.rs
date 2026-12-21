@@ -1,6 +1,9 @@
 //! What was written of the conversation, folded to fit the terminal, and
 //! the part of it that is in view.
 
+use std::sync::Arc;
+
+use crate::markdown::Table;
 use crate::text::{Line, hung};
 
 /// The most columns of a line that is cut which are kept. No terminal is
@@ -18,10 +21,13 @@ pub(crate) struct Piece {
 }
 
 /// What is done with a line that does not fit in a row.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Fits {
+    Table(Arc<Table>),
     /// It goes on in the next one, this much further in.
-    Folded { hang: usize },
+    Folded {
+        hang: usize,
+    },
     /// What does not fit is left out.
     Cut,
 }
@@ -41,6 +47,14 @@ impl Piece {
         }
     }
 
+    pub fn table(first: Line, table: Arc<Table>) -> Self {
+        Self {
+            first,
+            line: Line::default(),
+            fits: Fits::Table(table),
+        }
+    }
+
     pub fn cut(line: Line) -> Self {
         Self {
             first: Line::default(),
@@ -51,6 +65,7 @@ impl Piece {
 
     pub fn rows(&self, width: usize) -> Vec<Line> {
         match self.fits {
+            Fits::Table(ref table) => table.render(&self.first, width),
             Fits::Folded { hang } => hung(&self.first, &self.line, hang, width),
             Fits::Cut => vec![self.line.clone().cut(width)],
         }
