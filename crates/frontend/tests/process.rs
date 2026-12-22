@@ -42,7 +42,9 @@ async fn a_front_end_the_host_starts_is_given_its_ends_of_the_protocol() {
 
 #[tokio::test]
 async fn a_front_end_that_does_not_answer_is_stopped() {
-    let (process, ends) = start(&shell("sleep 30")).unwrap();
+    // Without `exec`, a shell like dash runs `sleep` as a child, which
+    // outlives the shell and holds the connection open.
+    let (process, ends) = start(&shell("exec sleep 30")).unwrap();
 
     soon(process.kill()).await;
 
