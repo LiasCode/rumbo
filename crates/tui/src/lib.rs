@@ -15,6 +15,8 @@ mod app;
 mod commands;
 mod composer;
 mod conversation;
+mod editor;
+mod files;
 mod markdown;
 mod menu;
 mod review;

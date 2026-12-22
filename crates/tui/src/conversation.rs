@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::markdown::{Block, Markdown};
 use crate::review::{Mark, Review};
 use crate::text::{Line, Style, clean};
-use crate::tool::Tool;
+use crate::tool::{Replacement, Tool};
 use crate::transcript::{Piece, Transcript};
 
 const PERSON: Style = Style {
@@ -28,6 +28,7 @@ const RESULT: &str = "  ⎿  ";
 enum Last {
     #[default]
     Nothing,
+    Intro,
     Notice,
     Tool,
     Block,
@@ -42,6 +43,7 @@ struct Call {
     /// What it says it is doing.
     progress: String,
     since: Option<Instant>,
+    replacement: Option<Replacement>,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +87,11 @@ impl Conversation {
     /// What the conversation is, which everything else is set apart from.
     pub fn title(&mut self, text: &str) {
         self.told(text, Style::DIM);
-        self.last = Last::Block;
+        self.last = Last::Intro;
+    }
+
+    pub fn is_intro(&self) -> bool {
+        self.last == Last::Intro && self.partial.is_empty() && self.calls.is_empty()
     }
 
     /// What the person said, with the files they gave.
@@ -193,6 +199,9 @@ impl Conversation {
             subject: clean(&subject(args).or_else(given).unwrap_or_default()),
             progress: String::new(),
             since: live.then(Instant::now),
+            replacement: args
+                .filter(|_| name == "edit")
+                .and_then(Replacement::from_args),
         });
     }
 
@@ -219,6 +228,7 @@ impl Conversation {
                 subject: String::new(),
                 progress: String::new(),
                 since: None,
+                replacement: None,
             },
         };
 
@@ -235,7 +245,11 @@ impl Conversation {
             }
         }
 
-        self.completed(Tool::new(heading, result, failed, name == "read"));
+        let mut tool = Tool::new(heading, result, failed, name == "read");
+        if !failed && let Some(edit) = call.replacement {
+            tool.show_replacement(edit);
+        }
+        self.completed(tool);
     }
 
     fn completed(&mut self, tool: Tool) {
@@ -289,7 +303,7 @@ impl Conversation {
     fn write_notice(&mut self, text: &str, style: Style, mut mark: Mark) {
         self.end_text();
 
-        if matches!(self.last, Last::Block | Last::Tool) {
+        if matches!(self.last, Last::Intro | Last::Block | Last::Tool) {
             self.written.push(Piece::default());
         }
 

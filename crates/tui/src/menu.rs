@@ -30,6 +30,7 @@ pub(crate) struct Menu {
     chosen: Option<usize>,
     /// The byte of the line what is chosen is written from.
     pub at: usize,
+    pub file: bool,
 }
 
 impl Menu {
@@ -44,11 +45,17 @@ impl Menu {
         Self::matching(items, typed, 1, true)
     }
 
+    pub fn files(items: impl IntoIterator<Item = Item>, typed: &str, at: usize) -> Option<Self> {
+        let mut menu = Self::matching(items, typed, at, true)?;
+        menu.file = true;
+        Some(menu)
+    }
+
     fn matching(
         items: impl IntoIterator<Item = Item>,
         typed: &str,
         at: usize,
-        commands: bool,
+        fuzzy: bool,
     ) -> Option<Self> {
         let typed = typed.to_lowercase();
         let mut starting = Vec::new();
@@ -69,13 +76,13 @@ impl Menu {
                 value: item.value,
             };
 
-            if commands && value == typed {
+            if fuzzy && value == typed {
                 starting.insert(0, entry);
             } else if value.starts_with(&typed) {
                 starting.push(entry);
             } else if value.contains(&typed) || item.label.to_lowercase().contains(&typed) {
                 having.push(entry);
-            } else if commands {
+            } else if fuzzy {
                 let mut letters = value.chars();
                 if typed
                     .chars()
@@ -91,7 +98,8 @@ impl Menu {
 
         (!starting.is_empty()).then(|| Self {
             entries: starting,
-            chosen: (commands || !typed.is_empty()).then_some(0),
+            chosen: (fuzzy || !typed.is_empty()).then_some(0),
+            file: false,
             at,
         })
     }
@@ -120,13 +128,17 @@ impl Menu {
         let chosen = self.chosen.unwrap_or(0);
         let first = (chosen + 1).saturating_sub(rows);
 
-        let column = self
-            .entries
-            .iter()
-            .map(|entry| width(&entry.value))
-            .max()
-            .unwrap_or(0)
-            .min(VALUE_COLUMNS);
+        let column = if self.file {
+            // File entries have no description to align.
+            0
+        } else {
+            self.entries
+                .iter()
+                .map(|entry| width(&entry.value))
+                .max()
+                .unwrap_or(0)
+                .min(VALUE_COLUMNS)
+        };
 
         let mut lines: Vec<Line> = self
             .entries

@@ -42,20 +42,27 @@ impl<O: Write> Screen<O> {
         };
 
         screen.resize(size);
-        execute!(screen.out, EnterAlternateScreen)?;
+        screen.enter()?;
+        Ok(screen)
+    }
+
+    pub fn enter(&mut self) -> io::Result<()> {
+        self.left = false;
+        self.forget();
+        execute!(self.out, EnterAlternateScreen)?;
 
         // A terminal that does not know one of these goes on without it.
         // What it tells of the keys is of the screen it is asked on, so it
         // is asked on this one.
-        let _ = execute!(screen.out, EnableBracketedPaste);
-        let _ = execute!(screen.out, EnableMouseCapture);
+        let _ = execute!(self.out, EnableBracketedPaste);
+        let _ = execute!(self.out, EnableMouseCapture);
 
         let _ = execute!(
-            screen.out,
+            self.out,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
 
-        Ok(screen)
+        Ok(())
     }
 
     /// How many columns a line can take. The last one is left free, since a

@@ -18,6 +18,8 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 use crate::commands::{self, Command, Commands, Given, Own, Source, listed, worded};
 use crate::composer::{Composer, edit};
 use crate::conversation::Conversation;
+use crate::editor;
+use crate::files::{self, Picker};
 use crate::menu::{Menu, Search};
 use crate::review::{Action, Review};
 use crate::screen::Screen;
@@ -55,6 +57,9 @@ ctrl+n         review lines; u/U next/previous user message, e/E next/previous e
 ctrl+r         search previous messages; enter to edit, esc to cancel
 ctrl+z, ctrl+y undo and redo draft edits
 ctrl+p         show or fold long pastes
+@              find project files; tab inserts a relative path
+ctrl+t         show or hide reported token totals
+ctrl+g         open the draft in $EDITOR when idle
 tab            complete a command or a value
 pgup, pgdn     go through the conversation, as the mouse's wheel does
 ctrl+home      go to its start; ctrl+end, to its end
@@ -81,6 +86,20 @@ pub struct Terminal<O> {
 /// until the person leaves or the host does, and returns the exit code of
 /// the program.
 pub async fn run<R, W, O>(reader: R, writer: W, terminal: Terminal<O>) -> Result<i32, Error>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    O: Write,
+{
+    run_with_editor(reader, writer, terminal, None).await
+}
+
+pub(crate) async fn run_with_editor<R, W, O>(
+    reader: R,
+    writer: W,
+    terminal: Terminal<O>,
+    editor: Option<editor::Editor>,
+) -> Result<i32, Error>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -121,8 +140,19 @@ where
                     break Ok(0);
                 };
 
-                if app.pressed(pressed).await? {
+                if editor::requested(&pressed) && let Some(editor) = &editor {
+                    app.external_editor(editor).await?;
+                } else if app.pressed(pressed).await? {
                     break Ok(0);
+                }
+            }
+
+            _ = app.files.ready() => {
+                if files::reference(app.composer.text()).is_some() {
+                    app.suggest().await?;
+                    app.stale = true;
+                } else {
+                    app.files.clear();
                 }
             }
 
@@ -206,6 +236,9 @@ struct App<W, O: Write> {
     model: String,
     session: Option<String>,
     tally: Tally,
+    show_tokens: bool,
+    has_usage: bool,
+    files: Picker,
 
     conversation: Conversation,
     composer: Composer,
@@ -254,6 +287,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             model: attached.model.clone(),
             session: attached.session.clone(),
             tally: Tally::default(),
+            show_tokens: false,
+            has_usage: false,
+            files: Picker::new(&attached.dir),
             conversation,
             composer: Composer::draft(),
             search: None,
@@ -568,6 +604,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     /// Shows something that happened in a run, now or in the past, or that
     /// a function says while it works.
     fn happened(&mut self, event: Event, live: bool) {
+        self.has_usage |= event.usage.is_some();
         self.tally.turn(&event);
 
         if event.session.is_some() {
@@ -664,6 +701,45 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         if self.composer.is_empty() {
             self.composer.set(text);
         }
+    }
+
+    async fn external_editor(&mut self, editor: &editor::Editor) -> Result<(), Error> {
+        self.stale = true;
+        if self.is_working()
+            || !self.questions.is_empty()
+            || self.help.is_some()
+            || self.search.is_some()
+            || self.review.is_some()
+        {
+            let _ = editor.send(None);
+            if self.is_working() {
+                self.hint = Some("Wait for the run to finish before opening the editor".to_owned());
+            }
+            return Ok(());
+        }
+
+        self.screen.leave(&[])?;
+        crossterm::terminal::disable_raw_mode()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let _ = editor.send(Some(editor::Request {
+            draft: self.composer.text().to_owned(),
+            reply,
+        }));
+        let result = result.await;
+        crossterm::terminal::enable_raw_mode()?;
+        self.screen.enter()?;
+        self.screen.resize(crossterm::terminal::size()?);
+        self.conversation.written.resize(self.screen.width());
+
+        match result {
+            Ok(Ok(text)) => {
+                self.composer.set(text);
+                self.changed().await?;
+            }
+            Ok(Err(error)) => self.hint = Some(format!("Editor: {error}")),
+            Err(_) => self.hint = Some("Editor unavailable; draft unchanged".to_string()),
+        }
+        Ok(())
     }
 
     /// Takes what the person does, and says whether they leave.
@@ -832,7 +908,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             KeyCode::Char('d') if control && self.composer.is_empty() => return Ok(true),
 
             KeyCode::Esc => {
-                if self.menu.take().is_some() {
+                if self.menu.take().is_some()
+                    || files::reference(self.composer.text()).is_some() && self.hint.is_some()
+                {
+                    self.hint = None;
                     self.closed = true;
                 } else {
                     self.stop().await?;
@@ -887,6 +966,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             KeyCode::End if control => written.follow(),
             KeyCode::Char('l') if control => self.screen.forget(),
             KeyCode::Char('o') if control => written.cycle_detail(),
+            KeyCode::Char('t') if key.modifiers == KeyModifiers::CONTROL => {
+                self.show_tokens = !self.show_tokens
+            }
             _ => return false,
         }
 
@@ -985,7 +1067,19 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         let text = self.composer.text();
 
-        if self.closed || !self.composer.at_end() || text.contains('\n') {
+        if self.closed || !self.composer.at_end() {
+            return Ok(());
+        }
+
+        if let Some((at, typed)) = files::reference(text) {
+            let (menu, hint) = self.files.suggest(typed, at);
+            self.menu = menu;
+            self.hint = Some(hint);
+            return Ok(());
+        }
+
+        self.files.clear();
+        if text.contains('\n') {
             return Ok(());
         }
 
@@ -1133,6 +1227,14 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             menu.next();
         }
 
+        if let Some(menu) = &self.menu
+            && menu.file
+            && let Some(chosen) = menu.chosen()
+        {
+            self.composer.complete_path(menu.at, &chosen.value);
+            return self.changed().await;
+        }
+
         if self.take_chosen().is_none() {
             return Ok(());
         }
@@ -1154,6 +1256,11 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
     }
 
     async fn enter(&mut self) -> Result<(), Error> {
+        if self.files.loading() && !self.closed && files::reference(self.composer.text()).is_some()
+        {
+            return Ok(());
+        }
+
         // The way to a new line on a terminal that tells no other.
         if self.composer.at_end() && self.composer.text().ends_with('\\') {
             self.composer.backspace();
@@ -1163,6 +1270,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         if let Some(menu) = &mut self.menu {
+            if menu.file {
+                return self.complete().await;
+            }
             let typed = self.composer.text()[menu.at..].trim_end().to_string();
 
             match menu.chosen().map(|chosen| chosen.value.clone()) {
@@ -1470,6 +1580,21 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         let height = self.screen.rows() - bottom.len();
         let mut lines = self.conversation.view(height);
 
+        if self.session.is_none()
+            && !self.is_working()
+            && self.conversation.is_intro()
+            && height >= lines.len() + 5
+        {
+            lines.push(Line::default());
+            lines.push(Line::of("  Start a conversation", Style::BOLD));
+            for hint in [
+                "@ files · / commands · /help shortcuts",
+                "ctrl+r history · ctrl+g external editor",
+                "ctrl+f search · ctrl+t tokens",
+            ] {
+                lines.push(Line::of(format!("  {hint}"), Style::DIM));
+            }
+        }
         lines.resize(height, Line::default());
 
         let below = self.conversation.written.below();
@@ -1513,6 +1638,41 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                         format!(" {}s · esc to stop", working.since.elapsed().as_secs()),
                         Style::DIM,
                     ),
+            );
+        }
+
+        let mut pending: Vec<_> = self
+            .sent
+            .iter()
+            .filter_map(|(id, sent)| match sent {
+                Sent::Steer(text) => Some((*id, text)),
+                _ => None,
+            })
+            .collect();
+        if !pending.is_empty() {
+            pending.sort_by_key(|(id, _)| *id);
+            let count = pending.len();
+            for (index, (_, text)) in pending.into_iter().take(most.min(3)).enumerate() {
+                let preview = clean(&rumbo_client::first_line(text));
+                let label = if index == 0 {
+                    format!("Pending ({count})")
+                } else {
+                    format!("  {}", index + 1)
+                };
+                lines.push(Line::of(format!("  {label} · {preview}"), ASKING));
+            }
+        }
+
+        if self.show_tokens {
+            let tokens = if self.has_usage {
+                format!("  Tokens · {}", self.tally)
+            } else {
+                "  Token usage not reported yet".to_owned()
+            };
+            lines.extend(
+                fold(&Line::of(tokens, Style::DIM), width)
+                    .into_iter()
+                    .take(most),
             );
         }
 
@@ -1595,6 +1755,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         if let Some(menu) = &self.menu
+            && !menu.file
             && menu.at == 1
             && let Some(entry) = menu.chosen()
             && let Some(command) = self.commands.find(&entry.value)

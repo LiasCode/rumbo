@@ -30,12 +30,55 @@ impl Detail {
     }
 }
 
+/// A preview of the replacement requested, not a diff of the working tree.
+#[derive(Debug)]
+pub(crate) struct Replacement {
+    old: String,
+    new: String,
+}
+
+impl Replacement {
+    pub fn from_args(args: &serde_json::Value) -> Option<Self> {
+        let old = args.get("old")?.as_str()?;
+        let new = args.get("new")?.as_str()?;
+        if old == new || old.is_empty() {
+            return None;
+        }
+        Some(Self {
+            old: clean(old),
+            new: clean(new),
+        })
+    }
+
+    fn preview(&self) -> String {
+        let old: Vec<_> = self.old.split_inclusive('\n').collect();
+        let new: Vec<_> = self.new.split_inclusive('\n').collect();
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = old[start..]
+            .iter()
+            .rev()
+            .zip(new[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut preview = String::new();
+        for (marker, lines) in [("- ", old), ("+ ", new)] {
+            for line in &lines[start..lines.len() - end] {
+                preview.push_str(marker);
+                preview.push_str(line.trim_end_matches('\n'));
+                preview.push('\n');
+            }
+        }
+        preview
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Tool {
     heading: Line,
     output: String,
     failed: bool,
     read: bool,
+    preview_lines: usize,
     pub detail: Option<Detail>,
 }
 
@@ -46,8 +89,15 @@ impl Tool {
             output: clean(result),
             failed,
             read,
+            preview_lines: 0,
             detail: None,
         }
+    }
+
+    pub fn show_replacement(&mut self, edit: Replacement) {
+        let preview = edit.preview();
+        self.preview_lines = preview.lines().count();
+        self.output.insert_str(0, &preview);
     }
 
     fn mode(&self, detail: Detail) -> Detail {
@@ -121,6 +171,15 @@ impl Tool {
                 break;
             }
 
+            let style = if index < self.preview_lines {
+                Style::color(if line.starts_with('+') {
+                    Color::Green
+                } else {
+                    Color::Red
+                })
+            } else {
+                style
+            };
             let prefix = if width <= 5 {
                 ""
             } else if index == 0 {

@@ -92,6 +92,15 @@ impl Composer {
         }
     }
 
+    pub fn complete_path(&mut self, at: usize, path: &str) {
+        let reference = if path.contains(char::is_whitespace) {
+            format!("\"{path}\" ")
+        } else {
+            format!("{path} ")
+        };
+        self.replace(at..self.text.len(), &reference);
+    }
+
     pub fn insert(&mut self, text: &str) {
         self.replace(self.at..self.at, text);
     }

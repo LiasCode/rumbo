@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use crate::app::{self, NAME, Terminal};
+use crate::editor;
 
 /// How many keys wait to be taken. What reads them waits when there are
 /// more, as when much is pasted on a terminal that tells it as keys.
@@ -28,18 +29,32 @@ where
     let raw = Raw::new()?;
     let size = terminal::size()?;
     let (pressed, events) = mpsc::channel(WAITING);
+    let (requests, waiting) = std::sync::mpsc::channel::<Option<editor::Request>>();
+    let editor = std::env::var("EDITOR").unwrap_or_default();
 
     // Reading the terminal waits, so it has a thread of its own, which ends
     // with the program.
     thread::spawn(move || {
         while let Ok(event) = event::read() {
+            let pause = editor::requested(&event);
             if pressed.blocking_send(event).is_err() {
                 break;
+            }
+
+            if pause {
+                match waiting.recv() {
+                    Ok(Some(request)) => {
+                        let result = editor::edit(&editor, &request.draft);
+                        let _ = request.reply.send(result);
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
             }
         }
     });
 
-    let ended = app::run(
+    let ended = app::run_with_editor(
         reader,
         writer,
         Terminal {
@@ -47,6 +62,7 @@ where
             size,
             events,
         },
+        Some(requests),
     )
     .await;
 

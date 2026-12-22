@@ -565,7 +565,13 @@ async fn a_run_is_told_something_more_and_stopped() {
 
         assert_eq!(told, json!({"run": run, "text": "and quickly"}));
 
+        person.sees("Pending (1) · and quickly").await;
         host.answer(steer, json!({})).await;
+        person
+            .waits("acknowledged message", |screen| {
+                !screen.contains("Pending (1)")
+            })
+            .await;
         person.sees("▌ and quickly\n").await;
 
         // What could not be told is the person's again.
@@ -610,6 +616,56 @@ async fn a_run_is_told_something_more_and_stopped() {
         host.leaves(person).await;
     })
     .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn file_suggestions_insert_a_relative_reference_without_sending_the_file() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"dir": env!("CARGO_MANIFEST_DIR")})).await;
+        host.described(json!({})).await;
+        person.sees("Start a conversation").await;
+        person.types("check @cmpsrrs").await;
+        let file = std::path::Path::new("src").join("composer.rs");
+        person.sees(&format!("› {}", file.display())).await;
+        person.press(KeyCode::Tab).await;
+        person.sees(&format!("> check @{} ", file.display())).await;
+        person.says("now").await;
+        let (_, asked) = host.asked("run").await;
+        assert_eq!(
+            asked,
+            json!({"objective": format!("check @{} now", file.display())})
+        );
+        person.sees("esc to stop").await;
+        assert!(!person.shown.now().contains("Start a conversation"));
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn successful_replacements_and_reported_usage_are_visible() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "edit"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+        person.press_with(CONTROL, KeyCode::Char('t')).await;
+        person.sees("Token usage not reported yet").await;
+        host.event(run, json!({"type":"turn", "usage": {"input": 7, "cache_write": 2, "cache_read": 5, "output": 1}})).await;
+        host.event(run, json!({"type":"turn", "usage": {"input": 3, "output": 4}})).await;
+        person.sees("12 in, 5 cached, 5 out").await;
+        host.event(run, json!({"type":"tool_started", "name":"edit", "args": {"path":"a.rs", "old":"same\nold\ntail", "new":"same\nnew\ntail"}})).await;
+        host.event(run, json!({"type":"tool_finished", "name":"edit", "result":"edited a.rs"})).await;
+        person.sees("✓ edit a.rs\n  ⎿  - old\n     + new\n     edited a.rs").await;
+        host.event(run, json!({"type":"tool_started", "name":"edit", "args": {"path":"b.rs", "old":"before", "new":"rejected"}})).await;
+        host.event(run, json!({"type":"tool_finished", "name":"edit", "result":"not found", "failed":true})).await;
+        person.sees("✗ edit b.rs\n  ⎿  not found").await;
+        assert!(!person.shown.now().contains("rejected"));
+        host.leaves(person).await;
+    }).await;
 
     assert!(matches!(ended, Err(Error::Closed)));
 }
@@ -890,7 +946,8 @@ async fn fuzzy_commands_complete_before_running_and_help_is_temporary() {
         person.sees("/quit").await;
         person.press(KeyCode::Esc).await;
         person.sees("> ask for something").await;
-        assert!(!person.shown.now().contains("/help"));
+        assert!(!person.shown.now().contains("▌ /help"));
+        person.sees("Start a conversation").await;
         host.leaves(person).await;
     })
     .await;
