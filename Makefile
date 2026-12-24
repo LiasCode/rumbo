@@ -1,5 +1,5 @@
 # The checks of AGENTS.md.
-.PHONY: check
+.PHONY: check release
 
 # The systems rumbo runs on. The code is checked for each of them, whichever
 # one the checks run on.
@@ -13,3 +13,7 @@ check:
 	done
 	cargo test --workspace
 	cargo build --workspace --release
+
+# Publishes a release on GitHub: the next version, or the one in VERSION.
+release:
+	python3 scripts/release.py $(VERSION)

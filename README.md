@@ -237,3 +237,19 @@ make check
 It checks formatting, lints for Linux, macOS, and Windows, runs the tests,
 and builds in release mode. On Linux it needs a C compiler for cryptography.
 CI tests all three systems. Linux and Windows have also been tested by hand.
+
+## Release
+
+```sh
+make release                 # the next version
+make release VERSION=1.2.3   # a specific one
+```
+
+It takes the notes from `Unreleased` in `CHANGELOG.md`, shows them, and asks
+once before it starts. The next version is a minor one when there is a `feat`
+commit since the last release, and a patch otherwise. It pushes `main`, tags
+it once CI passes, and publishes what the release workflow builds. After a
+failure, run it again to go on; when the build of a tag fails for something
+in the code, fix it and release another `VERSION`, since a tag is not moved.
+It needs Python 3.11 or newer and the [GitHub CLI](https://cli.github.com),
+signed in.
