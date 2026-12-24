@@ -9,7 +9,8 @@
 //! It is a front end like any other: all it knows of rumbo is the Agent
 //! Frontend Protocol (`docs/frontend-protocol.md`), which it speaks over
 //! the streams it is given (`rumbo-client`), and nothing of the layers a
-//! host is made of.
+//! host is made of. It shows one session at a time, and goes to another
+//! through what starts it (`sessions.rs`).
 
 mod app;
 mod commands;
@@ -21,6 +22,7 @@ mod markdown;
 mod menu;
 mod review;
 mod screen;
+mod sessions;
 mod terminal;
 mod text;
 mod tool;
@@ -29,4 +31,5 @@ mod transcript;
 pub use app::{Terminal, run};
 pub use crossterm::event;
 pub use rumbo_client::Error;
+pub use sessions::{Sessions, Stored, To};
 pub use terminal::attach;

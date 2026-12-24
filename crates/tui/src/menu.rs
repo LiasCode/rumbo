@@ -13,7 +13,7 @@ const ROWS: usize = 8;
 /// The most columns the values take, so what describes them is seen.
 const VALUE_COLUMNS: usize = 40;
 
-const CHOSEN: Style = Style {
+pub(crate) const CHOSEN: Style = Style {
     bold: true,
     ..Style::color(Color::Cyan)
 };

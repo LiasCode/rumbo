@@ -5,6 +5,12 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+- The terminal UI goes from one session to another without closing:
+  `/sessions` finds one of this directory, or of any with Tab, `/new` starts
+  a new one, and `/branch` goes on in the branch it makes. The session you
+  leave is closed, with the commands the model left running in it. If a run
+  or a command of yours is in progress, you are asked first.
+
 ## 0.15.0 (2026-12-21)
 
 - Install native binaries for Linux, macOS and Windows on AMD64 and ARM64

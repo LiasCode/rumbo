@@ -1,4 +1,4 @@
-use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rumbo_agent::{Settings, options};
@@ -26,10 +26,15 @@ pub struct Start {
     pub frontend: Option<Frontend>,
 }
 
-/// Works out a start. `attached` says a front end started rumbo, so rumbo
-/// starts none.
-pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
-    let home = Home::find()?;
+/// Works out a start in the directory `dir`, which is the root of a new
+/// session, and nothing above it is looked at. `attached` says there is a
+/// front end already, so rumbo starts none.
+pub async fn resolve(
+    home: Home,
+    flags: Flags,
+    dir: PathBuf,
+    attached: bool,
+) -> Result<Start, Error> {
     let config = Config::read(&home.config)?;
     let file = home.config.display().to_string();
 
@@ -39,9 +44,6 @@ pub async fn resolve(flags: Flags, attached: bool) -> Result<Start, Error> {
         ));
     }
 
-    // The directory rumbo is started in is the root of a new session, and
-    // nothing above it is looked at.
-    let dir = env::current_dir()?;
     let store = Store::new(&home.data);
 
     let session = match &flags.session {

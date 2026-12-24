@@ -20,6 +20,10 @@ pub(crate) enum Source {
 pub(crate) enum Own {
     Help,
     Continue,
+    /// Goes to a new session.
+    New,
+    /// Looks for a session to go to.
+    Sessions,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +85,16 @@ impl Commands {
                     Own::Continue,
                     "continue",
                     "Go on with the last run, when it failed or was stopped",
+                ),
+                own(
+                    Own::New,
+                    "new",
+                    "Leave this session, and start a new one in its directory",
+                ),
+                own(
+                    Own::Sessions,
+                    "sessions",
+                    "Find a session, of this directory or of any, and go to it",
                 ),
             ],
         };

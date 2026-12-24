@@ -7,11 +7,10 @@ use crossterm::event::{
 };
 use crossterm::style::Color;
 use rumbo_client::wire::{self, Attached, Described, Event, Item, RunParams};
-use rumbo_client::{Error, Speaker, Tally, open};
+use rumbo_client::{Error, Listener, Speaker, Tally, open};
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
@@ -23,6 +22,7 @@ use crate::files::{self, Picker};
 use crate::menu::{Menu, Search};
 use crate::review::{Action, Review};
 use crate::screen::Screen;
+use crate::sessions::{Finder, Sessions, To};
 use crate::text::{Line, Style, clean, fold};
 
 /// What this front end is called.
@@ -45,6 +45,9 @@ const ASKING: Style = Style {
     bold: true,
     ..Style::color(Color::Yellow)
 };
+
+/// The function of the host that makes a branch of its session.
+const BRANCH: &str = "branch";
 
 const KEYS: &str = "\
 enter          send it; while it works, tell it something more
@@ -83,26 +86,30 @@ pub struct Terminal<O> {
 }
 
 /// Is the front end of the host that writes `reader` and reads `writer`,
-/// until the person leaves or the host does, and returns the exit code of
-/// the program.
-pub async fn run<R, W, O>(reader: R, writer: W, terminal: Terminal<O>) -> Result<i32, Error>
+/// and then of those of the `sessions` the person goes to, until the person
+/// leaves or the host does, and returns the exit code of the program.
+pub async fn run<S, O>(
+    reader: S::Reader,
+    writer: S::Writer,
+    terminal: Terminal<O>,
+    sessions: &mut S,
+) -> Result<i32, Error>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    S: Sessions,
     O: Write,
 {
-    run_with_editor(reader, writer, terminal, None).await
+    run_with_editor(reader, writer, terminal, sessions, None).await
 }
 
-pub(crate) async fn run_with_editor<R, W, O>(
-    reader: R,
-    writer: W,
+pub(crate) async fn run_with_editor<S, O>(
+    reader: S::Reader,
+    writer: S::Writer,
     terminal: Terminal<O>,
+    sessions: &mut S,
     editor: Option<editor::Editor>,
 ) -> Result<i32, Error>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    S: Sessions,
     O: Write,
 {
     let (mut listener, speaker, attached) = open(reader, writer, NAME).await?;
@@ -113,7 +120,7 @@ where
         mut events,
     } = terminal;
 
-    let mut app = App::new(speaker, Screen::new(out, size)?, &attached);
+    let mut app = App::new(speaker, Screen::new(out, size)?, sessions, &attached);
 
     app.begin(&attached).await?;
 
@@ -163,6 +170,20 @@ where
                 app.stale = true;
             }
         }
+
+        if let Some(to) = app.going.take() {
+            match app.reach(&to).await? {
+                // Dropping both ends of its connection is what ends the
+                // host of the session that is left.
+                Ok((heard, speaker, attached)) => {
+                    listener = heard;
+                    app = app.elsewhere(speaker, &attached);
+                    app.begin(&attached).await?;
+                }
+
+                Err(why) => app.conversation.error(&why),
+            }
+        }
     };
 
     app.leave()?;
@@ -210,8 +231,14 @@ enum Asks {
         run: Option<i64>,
         invoke: Option<i64>,
     },
-    /// This front end, before it calls what cannot be undone.
-    Sure(Box<Command>, Value),
+    /// This front end, before it does what cannot be undone.
+    Sure(Sure),
+}
+
+/// What is done once the person is sure.
+enum Sure {
+    Call(Box<Command>, Value),
+    Go(To),
 }
 
 /// The values a parameter takes, once they were asked for.
@@ -222,9 +249,18 @@ enum Values {
     Failed(String),
 }
 
-struct App<W, O: Write> {
-    speaker: Speaker<W>,
+/// A connection that was opened: both its ends, and what the host said it
+/// is attached to.
+type Opened<S> = (
+    Listener<<S as Sessions>::Reader>,
+    Speaker<<S as Sessions>::Writer>,
+    Attached,
+);
+
+struct App<'a, S: Sessions, O: Write> {
+    speaker: Speaker<S::Writer>,
     screen: Screen<O>,
+    sessions: &'a mut S,
     /// Whether what is drawn is not what there is.
     stale: bool,
     beat: usize,
@@ -235,6 +271,8 @@ struct App<W, O: Write> {
     provider: String,
     model: String,
     session: Option<String>,
+    /// The directory the session works in.
+    dir: String,
     tally: Tally,
     show_tokens: bool,
     has_usage: bool,
@@ -243,6 +281,7 @@ struct App<W, O: Write> {
     conversation: Conversation,
     composer: Composer,
     search: Option<Search>,
+    finder: Option<Finder>,
     review: Option<Review>,
     help: Option<Conversation>,
     menu: Option<Menu>,
@@ -270,15 +309,23 @@ struct App<W, O: Write> {
     warned: bool,
     /// Whether the host was asked to end.
     leaving: bool,
+    /// Where the person goes from this session.
+    going: Option<To>,
 }
 
-impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
-    fn new(speaker: Speaker<W>, screen: Screen<O>, attached: &Attached) -> Self {
+impl<'a, S: Sessions, O: Write> App<'a, S, O> {
+    fn new(
+        speaker: Speaker<S::Writer>,
+        screen: Screen<O>,
+        sessions: &'a mut S,
+        attached: &Attached,
+    ) -> Self {
         let conversation = Conversation::new(screen.width());
 
         Self {
             speaker,
             screen,
+            sessions,
             stale: true,
             beat: 0,
             functions: attached.functions.clone(),
@@ -286,6 +333,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             provider: attached.provider.clone(),
             model: attached.model.clone(),
             session: attached.session.clone(),
+            dir: attached.dir.clone(),
             tally: Tally::default(),
             show_tokens: false,
             has_usage: false,
@@ -293,6 +341,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             conversation,
             composer: Composer::draft(),
             search: None,
+            finder: None,
             review: None,
             help: None,
             menu: None,
@@ -309,6 +358,108 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             called: Vec::new(),
             warned: false,
             leaving: false,
+            going: None,
+        }
+    }
+
+    /// Shows the session of another host, on the same terminal. How the
+    /// person has things shown stays; the rest was of the session left.
+    fn elsewhere(self, speaker: Speaker<S::Writer>, attached: &Attached) -> Self {
+        let detail = self.conversation.written.detail;
+        let mut app = Self::new(speaker, self.screen, self.sessions, attached);
+
+        app.show_tokens = self.show_tokens;
+        app.conversation.written.detail = detail;
+
+        app
+    }
+
+    /// Opens the session the person goes to, or says why it cannot be.
+    async fn reach(&mut self, to: &To) -> Result<Result<Opened<S>, String>, Error> {
+        self.hint = Some("opening the session…".to_string());
+        self.draw()?;
+        self.hint = None;
+        self.stale = true;
+
+        let (reader, writer) = match self.sessions.open(to).await {
+            Ok(ends) => ends,
+            Err(why) => return Ok(Err(why)),
+        };
+
+        Ok(open(reader, writer, NAME)
+            .await
+            .map_err(|error| error.to_string()))
+    }
+
+    /// Goes to another session, once the person is sure when something is
+    /// in progress in this one, which ends with it.
+    fn go(&mut self, to: To) {
+        if !self.is_working() {
+            self.going = Some(to);
+
+            return;
+        }
+
+        self.questions.push_back(Question {
+            text: "Going to another session stops what is in progress in this one.".to_string(),
+            secret: false,
+            asks: Asks::Sure(Sure::Go(to)),
+        });
+    }
+
+    /// Has the person look for a session, or says why they cannot.
+    fn find(&mut self) {
+        match self.sessions.list(Some(&self.dir)) {
+            Ok(listed) => self.finder = Some(Finder::new(listed)),
+            Err(why) => self.conversation.error(&why),
+        }
+    }
+
+    /// Takes a key while the person looks for a session.
+    fn finding(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        let Some(finder) = &mut self.finder else {
+            return;
+        };
+
+        match key.code {
+            KeyCode::Esc => self.finder = None,
+            KeyCode::Char('c') if control => self.finder = None,
+            KeyCode::Up => finder.previous(),
+            KeyCode::Down => finder.next(),
+
+            KeyCode::Tab => {
+                let everywhere = !finder.everywhere;
+                let dir = (!everywhere).then_some(self.dir.as_str());
+
+                match self.sessions.list(dir) {
+                    Ok(listed) => finder.look(everywhere, listed),
+
+                    Err(why) => {
+                        self.finder = None;
+                        self.conversation.error(&why);
+                    }
+                }
+            }
+
+            KeyCode::Enter => {
+                let Some(id) = finder.chosen().map(|chosen| chosen.id.clone()) else {
+                    return;
+                };
+
+                self.finder = None;
+
+                if self.session.as_ref() != Some(&id) {
+                    self.go(To::Stored(id));
+                }
+            }
+
+            _ => {
+                if edit(&mut finder.query, key) {
+                    finder.selected = 0;
+                }
+            }
         }
     }
 
@@ -586,6 +737,13 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             self.conversation.answer(&listed(&answer.values));
         }
 
+        // A branch is another session, which is made to go on in it.
+        if command.function.name == BRANCH
+            && let Some(made) = answer.values.first()
+        {
+            self.go(To::Stored(made.value.clone()));
+        }
+
         if let Some(state) = answer.state {
             changed |= state.provider != self.provider;
 
@@ -709,6 +867,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             || !self.questions.is_empty()
             || self.help.is_some()
             || self.search.is_some()
+            || self.finder.is_some()
             || self.review.is_some()
         {
             let _ = editor.send(None);
@@ -788,6 +947,9 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                 } else if let Some(search) = &mut self.search {
                     search.query.insert(&text);
                     search.selected = 0;
+                } else if let Some(finder) = &mut self.finder {
+                    finder.query.insert(&text.replace('\n', " "));
+                    finder.selected = 0;
                 } else if self.help.is_none() {
                     self.composer.paste(&text);
                     self.changed().await?;
@@ -877,6 +1039,12 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                         }
                     }
                 }
+                return Ok(false);
+            }
+
+            if self.finder.is_some() {
+                self.finding(key);
+
                 return Ok(false);
             }
         }
@@ -1321,7 +1489,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         }
 
         // What comes of it is written at the end.
-        if text != "/help" {
+        if !matches!(text.as_str(), "/help" | "/sessions") {
             self.conversation.written.follow();
         }
 
@@ -1369,7 +1537,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         self.keep(&text);
 
         if let Some((command, params)) = command {
-            if command.source != Source::Own(Own::Help) {
+            if !matches!(
+                command.source,
+                Source::Own(Own::Help | Own::New | Own::Sessions)
+            ) {
                 self.conversation.said(&text, &[]);
             }
 
@@ -1410,6 +1581,21 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             }
 
             Source::Own(Own::Continue) => return self.resume().await,
+
+            Source::Own(Own::New) => {
+                let dir = self.dir.clone();
+
+                self.go(To::New { dir });
+
+                return Ok(());
+            }
+
+            Source::Own(Own::Sessions) => {
+                self.find();
+
+                return Ok(());
+            }
+
             _ => {}
         }
 
@@ -1417,7 +1603,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             self.questions.push_back(Question {
                 text: command.function.confirm.clone(),
                 secret: false,
-                asks: Asks::Sure(Box::new(command), params),
+                asks: Asks::Sure(Sure::Call(Box::new(command), params)),
             });
 
             return Ok(());
@@ -1482,8 +1668,13 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
             KeyCode::Char('y') if sure => {
                 let question = self.questions.pop_front();
 
-                if let Some(Asks::Sure(command, params)) = question.map(|question| question.asks) {
-                    self.call(*command, &params).await?;
+                match question.map(|question| question.asks) {
+                    Some(Asks::Sure(Sure::Call(command, params))) => {
+                        self.call(*command, &params).await?;
+                    }
+
+                    Some(Asks::Sure(Sure::Go(to))) => self.going = Some(to),
+                    _ => {}
                 }
             }
 
@@ -1538,8 +1729,14 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
                     .await
             }
 
-            Asks::Sure(..) => {
+            Asks::Sure(Sure::Call(..)) => {
                 self.conversation.notice("nothing was done");
+
+                Ok(())
+            }
+
+            Asks::Sure(Sure::Go(_)) => {
+                self.conversation.notice("still in this session");
 
                 Ok(())
             }
@@ -1680,6 +1877,8 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
         if self.questions.is_empty() {
             if let Some(search) = &self.search {
                 lines.extend(search.lines(&self.asked, most.min(8)));
+            } else if let Some(finder) = &self.finder {
+                lines.extend(finder.lines(self.session.as_deref(), most.min(8)));
             } else if let Some(menu) = &self.menu {
                 lines.extend(menu.lines(most));
             }
@@ -1701,10 +1900,11 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         let written = match question {
             Some(_) => &self.reply,
-            None => self
-                .search
-                .as_ref()
-                .map_or(&self.composer, |search| &search.query),
+            None => match (&self.search, &self.finder) {
+                (Some(search), _) => &search.query,
+                (None, Some(finder)) => &finder.query,
+                (None, None) => &self.composer,
+            },
         };
 
         let (rows, (row, column)) = written.rows(width.saturating_sub(2));
@@ -1724,6 +1924,7 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         if written.is_empty() && question.is_none() && self.search.is_none() {
             let about = match self.run {
+                _ if self.finder.is_some() => "write what you remember of the session",
                 Some(_) => "tell it something more",
                 None => "ask for something, or / for the commands",
             };
@@ -1752,6 +1953,10 @@ impl<W: AsyncWrite + Unpin, O: Write> App<W, O> {
 
         if self.search.is_some() {
             return "History · ↑↓ select · enter edit · esc cancel".to_string();
+        }
+
+        if let Some(finder) = &self.finder {
+            return finder.status();
         }
 
         if let Some(menu) = &self.menu

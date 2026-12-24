@@ -3,23 +3,24 @@ use std::thread;
 
 use crossterm::{event, terminal};
 use rumbo_client::Error;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use crate::app::{self, NAME, Terminal};
 use crate::editor;
+use crate::sessions::Sessions;
 
 /// How many keys wait to be taken. What reads them waits when there are
 /// more, as when much is pasted on a terminal that tells it as keys.
 const WAITING: usize = 256;
 
 /// Is the front end of the host that writes `reader` and reads `writer`, at
-/// the terminal of this program, which it leaves as it found it.
-pub async fn attach<R, W>(reader: R, writer: W) -> Result<i32, Error>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+/// the terminal of this program, which it leaves as it found it. The person
+/// goes to other sessions through `sessions`.
+pub async fn attach<S: Sessions>(
+    reader: S::Reader,
+    writer: S::Writer,
+    sessions: &mut S,
+) -> Result<i32, Error> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Error::Config(format!(
             "the front end {NAME} needs a terminal; -f plain works without one"
@@ -62,6 +63,7 @@ where
             size,
             events,
         },
+        sessions,
         Some(requests),
     )
     .await;

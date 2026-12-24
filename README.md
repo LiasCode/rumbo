@@ -96,6 +96,12 @@ Write while it works to tell it something more, press Esc to stop it, and
 scroll through the conversation with PgUp or the mouse's wheel. `/help`
 says the rest.
 
+`/sessions` finds a session of this directory, or of any with Tab, and goes
+to it without leaving the terminal UI. `/new` starts a new one, and
+`/branch` goes on in a copy of the one you are in. One session is open at a
+time: the one you leave is closed, with the commands the model left running
+in it, and you are asked first when something is in progress.
+
 Without a terminal it is `plain`, which writes the model's answer to stdout
 and what happens meanwhile to stderr, so it fits a pipe or a script:
 

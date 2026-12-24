@@ -330,7 +330,8 @@ starts.
 
 **Host** (`host.rs`, `signals.rs`). Starts the front end, or runs one of
 those that are part of the program; gives the harness its ends of the protocol
-and its provider; and ends as the front end does. The terminal's interrupt
+and its provider; and ends as the front end does. For the terminal UI it
+starts a host for each session the person goes to. The terminal's interrupt
 does not end it, since the front end decides what that key means; when the
 system asks it to end, the run in progress is cancelled and recorded as
 such.
@@ -396,10 +397,18 @@ offer, as commands. It takes the whole terminal while it is there, with the
 composer always in its place at the bottom and the conversation scrolling
 over it, and leaves what the person had there as it was. So it keeps the
 conversation as it was written, and folds it to fit the terminal each time
-its size changes. It shows one session, the host's. The TUI handles `/help`
-and `/continue` itself. It builds the rest of the command list from the
+its size changes. The TUI handles `/help`, `/continue`, `/new`, and
+`/sessions` itself. It builds the rest of the command list from the
 functions the host, provider, and extensions describe, so adding a function
 needs no change to the TUI.
+
+It shows one session at a time, and keeps no other open. A host is one
+session, so going to another, a stored one, a new one, or a branch just
+made, is to connect to another host and close the connection to the one of
+before, which ends it. The new one opens first, so one that cannot be
+opened leaves the person where they were. The host knows nothing of the
+other sessions: the program gives the TUI the way to list them and to open
+one (`sessions.rs`).
 
 plain (`crates/plain`) is for pipes and scripts: the model's text goes to
 stdout and what happens meanwhile to stderr, with no control of the
@@ -409,12 +418,14 @@ one objective after another. An interrupt cancels the run in progress,
 through the protocol.
 
 They are front ends like one anybody writes: they depend on no layer, and
-all they know of rumbo is the protocol. What they share of it, the front
-end's end of the connection and what travels over it, is a crate of its own
-(`crates/client`), which holds only what they use. The program has them
-built in, and runs them in its own process, where the two speak the protocol
-over a stream that never leaves it; so rumbo works from a terminal with
-nothing else added, and on every system the same way.
+all they know of a host is the protocol. What the program gives the TUI
+besides, any other has with `rumbo sessions -json` and `rumbo serve -s`.
+What they share of the protocol, the front end's end of the connection and
+what travels over it, is a crate of its own (`crates/client`), which holds
+only what they use. The program has them built in, and runs them in its own
+process, where the two speak the protocol over a stream that never leaves
+it; so rumbo works from a terminal with nothing else added, and on every
+system the same way.
 
 ## The framing of the protocols
 

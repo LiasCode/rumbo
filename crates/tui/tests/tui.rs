@@ -5,12 +5,12 @@
 use std::io::{self, Write};
 use std::num::NonZero;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rumbo_tui::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use rumbo_tui::{Error, Terminal, run};
+use rumbo_tui::{Error, Sessions, Stored, Terminal, To, run};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
@@ -231,15 +231,74 @@ impl Person {
     }
 }
 
+/// A host, and the front end's end of its connection.
+fn connected() -> (Host, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>) {
+    let (front_end, hosts) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = tokio::io::split(front_end);
+    let (host_reader, host_writer) = tokio::io::split(hosts);
+
+    let host = Host {
+        lines: BufReader::new(host_reader).lines(),
+        writer: host_writer,
+    };
+
+    (host, reader, writer)
+}
+
+/// The other sessions there are. The one called `taken` does not open, and
+/// what opens has a host by hand.
+struct Others {
+    stored: Vec<Stored>,
+    opened: mpsc::UnboundedSender<(To, Host)>,
+}
+
+impl Sessions for Others {
+    type Reader = ReadHalf<DuplexStream>;
+    type Writer = WriteHalf<DuplexStream>;
+
+    fn list(&self, dir: Option<&str>) -> Result<Vec<Stored>, String> {
+        let listed = self.stored.iter();
+
+        Ok(listed
+            .filter(|stored| dir.is_none_or(|dir| stored.dir == dir))
+            .cloned()
+            .collect())
+    }
+
+    async fn open(&mut self, to: &To) -> Result<(Self::Reader, Self::Writer), String> {
+        if *to == To::Stored("taken".to_string()) {
+            return Err("it is in use".to_string());
+        }
+
+        let (host, reader, writer) = connected();
+
+        self.opened.send((to.clone(), host)).unwrap();
+
+        Ok((reader, writer))
+    }
+}
+
 /// Runs the front end with a person at its terminal and `host` at the other
 /// end of its connection, and returns how it ended, and what it left.
 async fn stage<F>(story: impl FnOnce(Host, Person) -> F) -> (Result<i32, Error>, String)
 where
     F: Future<Output = ()>,
 {
-    let (front_end, hosts) = tokio::io::duplex(1 << 16);
-    let (reader, writer) = tokio::io::split(front_end);
-    let (host_reader, host_writer) = tokio::io::split(hosts);
+    stage_among(Vec::new(), |host, person, _| story(host, person)).await
+}
+
+/// As `stage`, with other sessions the person can go to, whose hosts are
+/// told as they open.
+async fn stage_among<F>(
+    stored: Vec<Stored>,
+    story: impl FnOnce(Host, Person, mpsc::UnboundedReceiver<(To, Host)>) -> F,
+) -> (Result<i32, Error>, String)
+where
+    F: Future<Output = ()>,
+{
+    let (host, reader, writer) = connected();
+    let (opened, opening) = mpsc::unbounded_channel();
+    let mut others = Others { stored, opened };
     let (events, pressed) = mpsc::channel(16);
 
     let shown = Shown(Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLUMNS, 0))));
@@ -253,17 +312,15 @@ where
     };
 
     let told = story(
-        Host {
-            lines: BufReader::new(host_reader).lines(),
-            writer: host_writer,
-        },
+        host,
         Person {
             events,
             shown: shown.clone(),
         },
+        opening,
     );
 
-    let (ended, ()) = tokio::join!(run(reader, writer, terminal), told);
+    let (ended, ()) = tokio::join!(run(reader, writer, terminal, &mut others), told);
 
     // However it ended, the terminal is what it was.
     {
@@ -683,9 +740,11 @@ async fn a_command_is_completed_with_what_there_is_and_done() {
 
         // Those that only list are no commands.
         person.types("/").await;
-        person.sees("provider-status\n  1 of 9").await;
+        person.sees("  1 of 11").await;
         person.press(KeyCode::Up).await;
-        person.sees("› notes-forget\n  9 of 9").await;
+        person
+            .sees("  provider-status\n› notes-forget\n  11 of 11")
+            .await;
         assert!(!person.shown.now().contains("things"));
 
         person.types("us").await;
@@ -1120,4 +1179,182 @@ async fn a_session_that_is_continued_is_shown_as_it_was() {
 
     // This time the person asked for it.
     assert_eq!(ended.unwrap(), 0);
+}
+
+/// A session of the directory `dir`, last used three hours ago.
+fn stored(id: &str, title: &str, dir: &str) -> Stored {
+    Stored {
+        id: id.to_string(),
+        title: title.to_string(),
+        dir: dir.to_string(),
+        used: SystemTime::now() - Duration::from_secs(3 * 60 * 60 + 60),
+        in_use: false,
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_found_and_gone_to() {
+    let others = vec![
+        stored("ab12cd34", "the test", "/work"),
+        stored("taken", "a busy one", "/work"),
+        stored("ef56", "fix the build", "/home/site"),
+        stored("9a9a", "write the guide", "/home/docs"),
+    ];
+
+    let (ended, left) = stage_among(
+        others,
+        async |mut host: Host, person: Person, mut opening| {
+            host.hello(json!({"session": "ab12cd34"})).await;
+            host.asked("history").await;
+            host.described(json!({})).await;
+            person.press_with(CONTROL, KeyCode::Char('t')).await;
+
+            // Those of this directory are first, and the one shown is no place
+            // to go.
+            person.says("/sessions").await;
+            person.sees("›   3h  the test  this one\n").await;
+            person.sees("    3h  a busy one\n").await;
+            assert!(!person.shown.now().contains("fix the build"));
+            person.press(KeyCode::Enter).await;
+            person.sees("> ask for something").await;
+
+            // One that does not open leaves the person here.
+            person.says("/sessions").await;
+            person.types("busy").await;
+            person.sees("›   3h  a busy one\n").await;
+            person.press(KeyCode::Enter).await;
+            person.sees("  it is in use\n").await;
+
+            // Words are looked for in the title and the directory.
+            person.says("/sessions").await;
+            person.press(KeyCode::Tab).await;
+            person.sees("    3h  site  fix the build\n").await;
+            person.types("site the").await;
+            person.sees("›   3h  site  fix the build\n").await;
+            assert!(!person.shown.now().contains("write the guide"));
+            person.types("x").await;
+            person.sees("No matching sessions").await;
+            person.press(KeyCode::Backspace).await;
+            person.press(KeyCode::Enter).await;
+
+            let (to, mut other) = soon(opening.recv()).await.unwrap();
+
+            assert_eq!(to, To::Stored("ef56".to_string()));
+
+            other
+                .hello(json!({"session": "ef56", "title": "fix the build", "dir": "/home/site"}))
+                .await;
+
+            // The one left is not kept open.
+            assert!(host.next().await.is_none());
+
+            let (history, _) = other.asked("history").await;
+            let events = json!([{"type": "objective", "text": "it does not build"}]);
+
+            other.answer(history, json!({"events": events})).await;
+            other.described(json!({})).await;
+            person
+                .sees("  rumbo in /home/site\n  fix the build\n\n▌ it does not build\n")
+                .await;
+
+            // What the person sees stays as they had it.
+            person.sees("Token usage not reported yet").await;
+            assert!(!person.shown.now().contains("it is in use"));
+
+            // What they write goes to the session they are in.
+            person.says("/new").await;
+
+            let (to, mut new) = soon(opening.recv()).await.unwrap();
+
+            assert_eq!(
+                to,
+                To::New {
+                    dir: "/home/site".to_string()
+                }
+            );
+
+            new.hello(json!({"dir": "/home/site"})).await;
+            assert!(other.next().await.is_none());
+            new.described(json!({})).await;
+            person.says("go").await;
+
+            let (run, asked) = new.asked("run").await;
+
+            assert_eq!(asked, json!({"objective": "go"}));
+            person.sees("working").await;
+            new.answer(run, json!({"status": "done", "session": "77aa"}))
+                .await;
+            person
+                .waits("the run to end", |now| !now.contains("working"))
+                .await;
+
+            person.press_with(CONTROL, KeyCode::Char('d')).await;
+            assert!(new.next().await.is_none());
+        },
+    )
+    .await;
+
+    assert_eq!(ended.unwrap(), 0);
+    assert!(left.contains("go on with: rumbo -s 77aa"), "{left}");
+}
+
+#[tokio::test]
+async fn a_branch_is_gone_to_and_a_run_is_not_left_by_mistake() {
+    let (ended, _) = stage_among(
+        Vec::new(),
+        async |mut host: Host, person: Person, mut opening| {
+            host.hello(json!({"functions": [{"name": "branch"}]})).await;
+            host.described(json!({})).await;
+            person.says("go").await;
+
+            let (run, _) = host.asked("run").await;
+
+            person.says("/new").await;
+            person.sees("Going to another session stops").await;
+            person.press(KeyCode::Char('n')).await;
+            person.sees("still in this session").await;
+
+            host.ended(run, "done").await;
+            person
+                .waits("the run to end", |now| !now.contains("working"))
+                .await;
+
+            person.says("/branch").await;
+
+            let (branch, _) = host.asked("invoke").await;
+
+            let made = json!({
+                "text": "session ef56 is a branch",
+                "values": [{"value": "ef56", "label": "Branch go"}],
+            });
+
+            host.answer(branch, made).await;
+
+            let (to, mut other) = soon(opening.recv()).await.unwrap();
+
+            assert_eq!(to, To::Stored("ef56".to_string()));
+            other
+                .hello(json!({"session": "ef56", "title": "Branch go", "resume": true}))
+                .await;
+            assert!(host.next().await.is_none());
+            other.asked("history").await;
+            other.asked("run").await;
+            other.described(json!({})).await;
+            person.sees("  Branch go\n").await;
+
+            person.says("/new").await;
+            person.sees("Going to another session stops").await;
+            person.press(KeyCode::Char('y')).await;
+
+            let (_, mut new) = soon(opening.recv()).await.unwrap();
+
+            new.hello(json!({})).await;
+            assert!(other.next().await.is_none());
+            new.leaves(person).await;
+        },
+    )
+    .await;
+
+    // The host of the session shown went away.
+    assert!(matches!(ended, Err(Error::Closed)));
 }

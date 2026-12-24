@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use rumbo_agent::table;
 use rumbo_session::{Info, Store, Summary};
+use rumbo_tui::Stored;
 use serde::Serialize;
 
 use crate::error::Error;
@@ -241,6 +242,25 @@ fn chosen(store: &Store, all: bool) -> Result<Vec<Info>, Error> {
     let dir = env::current_dir()?.display().to_string();
 
     Ok(store.sessions(Some(&dir))?)
+}
+
+/// The stored sessions of the directory `dir`, or of every one, for the
+/// terminal UI to find one. It does not read what each holds, which takes
+/// long when there are many.
+pub fn to_find(store: &Store, dir: Option<&str>) -> Result<Vec<Stored>, Error> {
+    store
+        .sessions(dir)?
+        .into_iter()
+        .map(|info| {
+            Ok(Stored {
+                in_use: store.in_use(&info.id)?,
+                id: info.id,
+                title: info.title,
+                dir: info.dir,
+                used: info.used,
+            })
+        })
+        .collect()
 }
 
 /// A stored session, and how it stands.
