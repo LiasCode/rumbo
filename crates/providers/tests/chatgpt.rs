@@ -328,7 +328,15 @@ async fn requests_use_the_plan_and_renew_the_sign_in() {
 
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
-    assert_eq!(body["instructions"], "be brief");
+    // What is not in the input is not kept in the cache.
+    assert!(body.get("instructions").is_none(), "{body}");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type": "message", "role": "developer", "content": "be brief"},
+            {"type": "message", "role": "user", "content": "hello"},
+        ])
+    );
     assert!(body.get("max_output_tokens").is_none(), "{body}");
 
     // Once the server does not take it, it is renewed and the request sent
@@ -610,8 +618,72 @@ async fn the_models_are_the_ones_the_plan_lists() {
 
     assert_eq!(
         listed,
-        json!({"values": [{"value": "gpt-a", "label": "GPT A"}]})
+        json!({"values": [
+            {"value": "gpt-a", "label": "GPT A",
+                "description": "For everyday work; context 500k, up to 872k; effort low, max; \
+                                service_tier priority (2x speed)"},
+            {"value": "gpt-b", "label": "GPT B"},
+        ]})
     );
+}
+
+#[tokio::test]
+async fn the_window_of_a_model_is_the_one_chatgpt_says() {
+    let openai = OpenAi::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = signed_in(&openai, &home).await;
+
+    for (model, window) in [
+        ("gpt-a", json!(500_000)),
+        ("gpt-hidden", json!(1000)),
+        ("gpt-b", Value::Null),
+        ("gpt-new", Value::Null),
+    ] {
+        let completed = host.complete(said(model, "hello")).await.unwrap();
+
+        assert_eq!(completed["context_window"], window, "{model}");
+    }
+
+    let sent = openai.server.sent();
+    let asked = sent.iter().filter(|sent| sent.path == "/v1/models");
+
+    assert_eq!(asked.count(), 1);
+}
+
+#[tokio::test]
+async fn it_offers_what_the_plans_take_alone() {
+    let openai = OpenAi::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = signed_in(&openai, &home).await;
+    let mut request = said(MODEL, "hello");
+
+    request["options"] = json!({"reasoning_context": "current_turn", "verbosity": "low",
+        "service_tier": "priority"});
+
+    host.complete(request.clone()).await.unwrap();
+
+    let sent = openai.asked().pop().unwrap().body;
+
+    assert_eq!(sent["reasoning"], json!({"context": "current_turn"}));
+    assert_eq!(sent["text"], json!({"verbosity": "low"}));
+    assert_eq!(sent["service_tier"], "priority");
+
+    // The API has it, and the plans do not.
+    request["options"] = json!({"temperature": 1});
+
+    let (_, refused) = host.complete(request).await.unwrap_err();
+
+    assert_eq!(
+        refused,
+        "invalid options: there is no option \"temperature\""
+    );
+
+    let efforts = host
+        .request("invoke", json!({"name": "efforts"}))
+        .await
+        .unwrap();
+
+    assert_eq!(efforts["values"][0]["value"], "low");
 }
 
 #[tokio::test]

@@ -3,6 +3,8 @@ use rumbo_serve::{Caller, Failure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::request::FALLBACK;
+
 /// An answer, put together from the events it comes in.
 #[derive(Default)]
 pub struct Answer {
@@ -23,6 +25,9 @@ enum Part {
     },
     /// Reasoning, which the API wants back as it gave it.
     Reasoning(Map<String, Value>),
+    /// The mark of where another model took over, after the one before it
+    /// declined. The API wants it back too.
+    Fallback(Map<String, Value>),
     /// One of a kind that nothing sent asks for.
     Other,
 }
@@ -175,7 +180,19 @@ impl Answer {
         }
     }
 
-    pub fn completed(self) -> Completed {
+    pub fn completed(mut self) -> Completed {
+        let is_fallback = |part: &Part| matches!(part, Part::Fallback(_));
+
+        // Of what a model wrote before it declined, the one that took over
+        // went on from the text alone. The API does not take the rest back.
+        if let Some(last) = self.parts.iter().rposition(is_fallback) {
+            let mut after = self.parts.split_off(last);
+
+            self.parts
+                .retain(|part| matches!(part, Part::Text(_) | Part::Fallback(_)));
+            self.parts.append(&mut after);
+        }
+
         Completed {
             message: Message {
                 role: Role::Assistant,
@@ -210,6 +227,12 @@ impl Part {
                 Self::Reasoning(block)
             }
 
+            FALLBACK => {
+                block.insert("type".to_string(), FALLBACK.into());
+
+                Self::Fallback(block)
+            }
+
             _ => Self::Other,
         }
     }
@@ -238,7 +261,9 @@ impl Part {
         match self {
             Self::Text(text) => Some(Block::text(text)),
             Self::Call { id, name, written } => Some(Block::call(id, name, &written)),
-            Self::Reasoning(block) => Some(Block::Opaque { data: block.into() }),
+            Self::Reasoning(block) | Self::Fallback(block) => {
+                Some(Block::Opaque { data: block.into() })
+            }
             Self::Other => None,
         }
     }

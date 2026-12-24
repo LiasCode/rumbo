@@ -8,6 +8,7 @@ mod identity;
 mod issuer;
 mod plan;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -20,9 +21,12 @@ use rumbo_serve::{Caller, Failure, Hello, Provider};
 use rumbo_signin::{Browser, Visit, hold, random};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 
+use crate::Place;
+use crate::config::{self, tokens};
+use crate::openai::options::{self, is_effort};
 use crate::openai::responses::Responses;
-use crate::{Place, config};
 use issuer::Request;
 use plan::Plan;
 
@@ -63,22 +67,65 @@ impl Default for Addresses {
     }
 }
 
+/// The efforts no model of the plans has.
+const NO_EFFORTS: &[&str] = &["none", "minimal"];
+
 /// Its configuration.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
-    /// How many tokens the model's context holds, which the list of models
-    /// does not say. 0 is not known.
+    /// How many tokens of the model's context to use. 0 is as many as
+    /// ChatGPT says.
     context_window: u64,
-    /// The effort of the requests that choose none, as the model names it.
-    /// Empty, none is sent.
+    /// The options of the requests that choose no others.
+    #[serde(flatten)]
+    options: Options,
+}
+
+/// The options of a request, which are those of OpenAI's API the plans take.
+/// ChatGPT decides on each that is empty.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Options {
     effort: String,
+    reasoning_context: String,
+    verbosity: String,
+    service_tier: String,
+    parallel_tools: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            effort: String::new(),
+            reasoning_context: String::new(),
+            verbosity: String::new(),
+            service_tier: String::new(),
+            parallel_tools: true,
+        }
+    }
+}
+
+impl From<Options> for options::Options {
+    fn from(chosen: Options) -> Self {
+        Self {
+            effort: chosen.effort,
+            reasoning_context: chosen.reasoning_context,
+            verbosity: chosen.verbosity,
+            service_tier: chosen.service_tier,
+            parallel_tools: chosen.parallel_tools,
+            ..Self::default()
+        }
+    }
 }
 
 pub struct ChatGpt {
     plan: Arc<Plan>,
     config: Config,
     responses: Responses,
+    /// How many tokens the context of each model holds, once ChatGPT was
+    /// asked.
+    windows: OnceCell<HashMap<String, u64>>,
     browser: Browser,
 }
 
@@ -98,44 +145,64 @@ impl ChatGpt {
             plan: Arc::new(Plan::new(store, &place.chatgpt)?),
             config,
             responses: Responses::default(),
+            windows: OnceCell::new(),
             browser: place.browser.clone(),
         };
 
         Ok((provider, hello))
     }
 
-    /// The models the plan can use, as ChatGPT lists them.
-    async fn models(&self) -> Result<Listed, Failure> {
+    /// The models of the plan, as ChatGPT describes them.
+    async fn catalog(&self) -> Result<Vec<Model>, Failure> {
         #[derive(Deserialize)]
         struct Models {
             models: Vec<Model>,
         }
 
-        #[derive(Deserialize)]
-        struct Model {
-            #[serde(default)]
-            slug: String,
-            #[serde(default)]
-            display_name: String,
-            #[serde(default)]
-            visibility: String,
-        }
-
         let models: Models = http::read(self.plan.get(MODELS).await?).await?;
 
-        let values = models
-            .models
+        Ok(models.models)
+    }
+
+    /// The models a person can choose, which are not all there are.
+    async fn models(&self) -> Result<Listed, Failure> {
+        let values = self
+            .catalog()
+            .await?
             .into_iter()
             .filter(|model| model.visibility == "list" && !model.slug.is_empty())
             .map(|model| Listing {
+                description: model.about(),
                 value: model.slug,
                 label: model.display_name,
-                ..Listing::default()
             });
 
         Ok(Listed {
             values: values.collect(),
         })
+    }
+
+    /// How many tokens of the context of `model` to use: those chosen, or
+    /// what ChatGPT says, which is asked once. Without it the host works to
+    /// a limit of its own.
+    async fn window(&self, model: &str) -> Option<u64> {
+        if self.config.context_window > 0 {
+            return Some(self.config.context_window);
+        }
+
+        let asked = async {
+            let windows = self
+                .catalog()
+                .await?
+                .into_iter()
+                .filter_map(|model| Some((model.slug, model.context_window?)));
+
+            Ok::<_, Failure>(windows.collect())
+        };
+
+        let windows = self.windows.get_or_try_init(|| asked).await.ok()?;
+
+        windows.get(model).copied()
     }
 
     /// Signs in with ChatGPT in the person's browser, and keeps what that
@@ -283,16 +350,19 @@ impl ChatGpt {
 #[async_trait]
 impl Provider for ChatGpt {
     async fn complete(&self, params: Complete, caller: &Caller) -> Result<Completed, Failure> {
-        let effort = config::effort(params.options.as_ref(), &self.config.effort)?;
+        let options =
+            config::options(&self.config.options, params.options.as_ref(), &choices())?.into();
 
-        let completed = self
-            .responses
-            .complete(&self.plan, &params, effort.as_deref(), caller)
-            .await?;
+        // The list of models is long, so it comes while the model answers.
+        let (completed, context_window) = tokio::join!(
+            self.responses
+                .complete(&self.plan, &params, &options, caller),
+            self.window(&params.model),
+        );
 
         Ok(Completed {
-            context_window: Some(self.config.context_window).filter(|window| *window > 0),
-            ..completed
+            context_window,
+            ..completed?
         })
     }
 
@@ -304,6 +374,7 @@ impl Provider for ChatGpt {
     ) -> Result<Value, Failure> {
         match name {
             "models" => Ok(json!(self.models().await?)),
+            options::EFFORTS => Ok(json!(options::efforts(NO_EFFORTS))),
             "login" => Ok(self.login(caller).await?.into()),
             "logout" => Ok(self.logout().await?.into()),
             "account" => Ok(self.account()?.into()),
@@ -312,8 +383,96 @@ impl Provider for ChatGpt {
     }
 }
 
+/// What ChatGPT says of a model.
+#[derive(Deserialize)]
+struct Model {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    visibility: String,
+    description: Option<String>,
+    /// How many tokens its context holds unless more are asked for, and how
+    /// many it can hold.
+    context_window: Option<u64>,
+    max_context_window: Option<u64>,
+    supported_reasoning_levels: Option<Vec<Level>>,
+    service_tiers: Option<Vec<Tier>>,
+}
+
+#[derive(Deserialize)]
+struct Level {
+    effort: String,
+}
+
+#[derive(Deserialize)]
+struct Tier {
+    id: String,
+    #[serde(default)]
+    description: String,
+}
+
+impl Model {
+    /// What it is for and what it takes, for a person to choose it and its
+    /// options.
+    fn about(&self) -> String {
+        let mut said = Vec::new();
+
+        if let Some(description) = &self.description {
+            said.push(description.trim_end_matches('.').to_string());
+        }
+
+        if let Some(window) = self.context_window {
+            let more = self
+                .max_context_window
+                .filter(|most| *most > window)
+                .map(|most| format!(", up to {}", tokens(most)))
+                .unwrap_or_default();
+
+            said.push(format!("context {}{more}", tokens(window)));
+        }
+
+        // ChatGPT lists some that only its own programs have.
+        let efforts: Vec<&str> = self
+            .supported_reasoning_levels
+            .iter()
+            .flatten()
+            .map(|level| level.effort.as_str())
+            .filter(|effort| is_effort(effort))
+            .collect();
+
+        if !efforts.is_empty() {
+            said.push(format!("effort {}", efforts.join(", ")));
+        }
+
+        for tier in self.service_tiers.iter().flatten() {
+            said.push(format!("service_tier {} ({})", tier.id, tier.description));
+        }
+
+        said.join("; ")
+    }
+}
+
 fn words(error: rumbo_credentials::Error) -> Failure {
     Failure::new(error.to_string())
+}
+
+fn choices() -> Vec<Choice> {
+    vec![
+        options::effort(),
+        options::reasoning_context(),
+        options::verbosity(),
+        Choice {
+            name: "service_tier",
+            accepted: &["default", "priority"],
+            default: Some(json!("")),
+            description: "How requests are served: default, or priority, which ChatGPT calls \
+                          Fast: quicker answers that use more of your plan. Empty, default.",
+            ..Choice::default()
+        },
+        options::parallel_tools(),
+    ]
 }
 
 fn description() -> Description {
@@ -323,19 +482,13 @@ fn description() -> Description {
             description: "A model your ChatGPT plan can use",
             ..Choice::default()
         }),
-        options: vec![Choice {
-            name: "effort",
-            default: Some(json!("")),
-            description: "How much a reasoning model thinks, such as low, medium, and high, as \
-                          the model names them. Empty, the model's own default applies.",
-            ..Choice::default()
-        }],
+        options: choices(),
         fields: vec![Choice {
             name: "context_window",
             kind: Type::Number,
             default: Some(json!(0)),
-            description: "How many tokens the model's context holds, which the plan's list of \
-                          models does not say; 0 when it is not known",
+            description: "How many tokens of the model's context to use, up to the most the \
+                          list of models says; 0, as many as ChatGPT gives it by default",
             ..Choice::default()
         }],
         functions: vec![
@@ -344,6 +497,7 @@ fn description() -> Description {
                 description: "List the models your ChatGPT plan can use".into(),
                 ..Function::default()
             },
+            options::lister(),
             Function {
                 name: "login",
                 description: "Sign in with ChatGPT, so requests use your ChatGPT plan".into(),

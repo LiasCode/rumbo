@@ -329,6 +329,191 @@ async fn responses_carry_the_whole_conversation() {
     );
 }
 
+#[tokio::test]
+async fn each_option_goes_as_each_api_takes_it() {
+    let server = Server::start(|sent| match sent.path.as_str() {
+        "/responses" => {
+            events(&[json!({"type": "response.completed", "response": {"output": []}})])
+        }
+        _ => events(&[chunk(json!({"content": "hi"}))]),
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut chat = started(&server, &home, json!({"api": "chat"})).await;
+    let mut responses = started(&server, &home, json!({"api": "responses"})).await;
+
+    for (options, in_chat, in_responses) in [
+        (
+            json!({"effort": "xhigh"}),
+            Some(json!({"reasoning_effort": "xhigh"})),
+            json!({"reasoning": {"effort": "xhigh"}}),
+        ),
+        (
+            json!({"reasoning_mode": "pro", "reasoning_context": "all_turns"}),
+            None,
+            json!({"reasoning": {"mode": "pro", "context": "all_turns"}}),
+        ),
+        (
+            json!({"verbosity": "low"}),
+            Some(json!({"verbosity": "low"})),
+            json!({"text": {"verbosity": "low"}}),
+        ),
+        (
+            json!({"service_tier": "fast"}),
+            Some(json!({"service_tier": "fast"})),
+            json!({"service_tier": "fast"}),
+        ),
+        (
+            json!({"cache_ttl": "12h"}),
+            Some(json!({"prompt_cache_options": {"ttl": "12h"}})),
+            json!({"prompt_cache_options": {"ttl": "12h"}}),
+        ),
+        (
+            json!({"cache_ttl": "24h"}),
+            Some(json!({"prompt_cache_retention": "24h"})),
+            json!({"prompt_cache_retention": "24h"}),
+        ),
+        // 0 is a temperature, and not that none is chosen.
+        (
+            json!({"temperature": 0, "top_p": 0.5}),
+            Some(json!({"temperature": 0.0, "top_p": 0.5})),
+            json!({"temperature": 0.0, "top_p": 0.5}),
+        ),
+        (
+            json!({"parallel_tools": false}),
+            Some(json!({"parallel_tool_calls": false})),
+            json!({"parallel_tool_calls": false}),
+        ),
+    ] {
+        for (host, path, fields) in [
+            (&mut chat, "/chat/completions", in_chat),
+            (&mut responses, "/responses", Some(in_responses)),
+        ] {
+            let mut params = conversation();
+
+            host.complete(params.clone()).await.unwrap();
+
+            let mut expected = server.last(path).body;
+
+            params["options"] = options.clone();
+
+            let answer = host.complete(params).await;
+
+            let Some(fields) = fields else {
+                let (_, refused) = answer.unwrap_err();
+
+                assert!(refused.contains("set api to responses"), "{refused}");
+                continue;
+            };
+
+            answer.unwrap();
+
+            for (name, value) in fields.as_object().unwrap() {
+                expected[name] = value.clone();
+            }
+
+            assert_eq!(server.last(path).body, expected, "{path} {options}");
+        }
+    }
+}
+
+// What a model says on the way to its answer goes back as that, and only to
+// the model that said it.
+#[tokio::test]
+async fn a_text_goes_back_with_what_it_is_of_the_answer() {
+    let server = Server::start(|_| {
+        events(&[json!({"type": "response.completed", "response": {
+            "output": [
+                {"type": "message", "phase": "commentary",
+                    "content": [{"type": "output_text", "text": "Looking."}]},
+                {"type": "message", "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": "Done."}]},
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 9,
+                "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}},
+        }})])
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home, json!({"api": "responses"})).await;
+    let mut params = said(MODEL, "list files");
+    let answer = host.complete(params.clone()).await.unwrap();
+
+    assert_eq!(
+        answer["usage"],
+        json!({"input": 10, "output": 9, "cache_read": 60, "cache_write": 30})
+    );
+
+    params["messages"].as_array_mut().unwrap().extend([
+        answer["message"].clone(),
+        json!({"role": "user", "content": [{"type": "text", "text": "and now?"}]}),
+    ]);
+
+    let said = |text: &str, phase: Option<&str>| match phase {
+        Some(phase) => {
+            json!({"type": "message", "role": "assistant", "content": text, "phase": phase})
+        }
+        None => json!({"type": "message", "role": "assistant", "content": text}),
+    };
+
+    for (model, looking, done) in [
+        (MODEL, Some("commentary"), Some("final_answer")),
+        ("another", None, None),
+    ] {
+        params["model"] = json!(model);
+
+        host.complete(params.clone()).await.unwrap();
+
+        assert_eq!(
+            server.last("/responses").body["input"].as_array().unwrap()[1..3],
+            [said("Looking.", looking), said("Done.", done)],
+            "{model}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn it_lists_what_can_be_chosen() {
+    let server = Server::start(|_| {
+        answer(
+            200,
+            json!({"data": [{"id": "new"}, {"id": "old", "shutdown_date": "2027-03-01"}]}),
+        )
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home, json!({})).await;
+
+    assert_eq!(
+        host.request("invoke", json!({"name": "models"}))
+            .await
+            .unwrap(),
+        json!({"values": [
+            {"value": "new"}, {"value": "old", "description": "shuts down on 2027-03-01"},
+        ]})
+    );
+
+    let efforts = host
+        .request("invoke", json!({"name": "efforts"}))
+        .await
+        .unwrap();
+
+    let efforts: Vec<&Value> = efforts["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|effort| &effort["value"])
+        .collect();
+
+    assert_eq!(
+        efforts,
+        ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+}
+
 // A conversation has one name for the server's cache as long as it goes on,
 // and another one when it is started over.
 #[tokio::test]
@@ -477,7 +662,9 @@ async fn it_says_every_default_and_refuses_what_it_does_not_have() {
     assert_eq!(
         hello["config"],
         json!({"base_url": "http://localhost:11434/v1", "api_key_env": "OPENAI_API_KEY",
-            "context_window": 0, "effort": "", "api": "chat"})
+            "context_window": 0, "api": "chat", "effort": "", "reasoning_mode": "",
+            "reasoning_context": "", "verbosity": "", "service_tier": "", "cache_ttl": "",
+            "parallel_tools": true})
     );
 
     // Each field can be set, so each is described, the effort as an option.

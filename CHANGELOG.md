@@ -5,6 +5,31 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+- The providers rumbo comes with have the options the services have now.
+  `rumbo provider show <name>` says what each one does, and `-o` chooses it
+  for a session:
+  - `anthropic`: `thinking` and `thinking_budget`, `speed` for fast mode,
+    `fallback` for another model to answer when one declines, `task_budget`,
+    `cache_ttl`, `service_tier`, `parallel_tools`, and the `inference_geo`
+    field.
+  - `openai`: `reasoning_mode`, `reasoning_context`, `verbosity`,
+    `service_tier`, `cache_ttl`, `temperature`, `top_p`, and
+    `parallel_tools`.
+  - `chatgpt`: `reasoning_context`, `verbosity`, `service_tier`, whose
+    `priority` is ChatGPT's Fast, and `parallel_tools`.
+- `rumbo provider models` says what each model takes: its context and
+  efforts, and when it is retired. The efforts of `openai` and `chatgpt` are
+  listed to choose from.
+- `chatgpt` knows the context window of each model, so a conversation is
+  summarized when that fills and not at a fixed size. Set `context_window` to
+  use another.
+- With OpenAI's own models, the system prompt is read from the cache again.
+  Since GPT-6.2 every request paid for it whole. In a session from before,
+  the model loses the hidden reasoning of its earlier answers once.
+- OpenAI's models are told which of their messages were comments on the way
+  to an answer, which keeps them from stopping early. Tokens written to
+  OpenAI's cache are counted.
+
 ## 0.16.0 (2026-12-24)
 
 - The terminal UI goes from one session to another without closing:

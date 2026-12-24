@@ -176,6 +176,10 @@ impl responses::Speaker for Arc<Plan> {
     /// The plan's server refuses a request that has one.
     const TAKES_LIMITS: bool = false;
 
+    fn is_openai(&self) -> bool {
+        true
+    }
+
     async fn ask(&self, body: Vec<u8>, conversation: &str) -> Result<Response, Failure> {
         self.send(Method::POST, responses::PATH, Some(body), conversation)
             .await

@@ -143,8 +143,17 @@ impl State {
             "/v1/models" if self.takes(sent) => answer(
                 200,
                 json!({"models": [
-                    {"slug": "gpt-a", "display_name": "GPT A", "visibility": "list"},
-                    {"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide"},
+                    {"slug": "gpt-a", "display_name": "GPT A", "visibility": "list",
+                        "description": "For everyday work.",
+                        "context_window": 500_000, "max_context_window": 872_000,
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"},
+                            {"effort": "ultra"}],
+                        "service_tiers": [{"id": "priority", "name": "Fast",
+                            "description": "2x speed"}]},
+                    {"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide",
+                        "context_window": 1000},
+                    {"slug": "gpt-b", "display_name": "GPT B", "visibility": "list",
+                        "description": null, "supported_reasoning_levels": null},
                 ]}),
             ),
 

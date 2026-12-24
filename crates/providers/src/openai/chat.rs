@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::failure;
+use super::options::{CacheOptions, Options};
 use crate::server::Server;
 
 const PATH: &str = "/chat/completions";
@@ -19,10 +20,24 @@ struct Request<'a> {
     tools: Vec<Tool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<u32>,
-    /// Left out when none is chosen, so a server that does not know it is
-    /// not sent it.
+    // Each of these is left out when none is chosen, so a server that does
+    // not know it is not sent it.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    reasoning_effort: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    verbosity: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_effort: Option<&'a str>,
+    temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    service_tier: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_options: Option<CacheOptions<'a>>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    prompt_cache_retention: &'a str,
     stream: bool,
     stream_options: StreamOptions,
 }
@@ -116,9 +131,21 @@ struct Declared<'a> {
 pub async fn complete(
     server: &Server,
     params: &Complete,
-    effort: Option<&str>,
+    options: &Options,
     caller: &Caller,
 ) -> Result<Completed, Failure> {
+    for (name, is_chosen) in [
+        ("reasoning_mode", !options.reasoning_mode.is_empty()),
+        ("reasoning_context", !options.reasoning_context.is_empty()),
+    ] {
+        if is_chosen {
+            return Err(Failure::new(format!(
+                "{name} is of the Responses API alone: set api to responses, or do not choose \
+                 {name}"
+            )));
+        }
+    }
+
     let mut messages = vec![Sent::new("system", Content::One(&params.system))];
 
     messages.extend(params.messages.iter().flat_map(sent));
@@ -137,14 +164,21 @@ pub async fn complete(
         messages,
         tools: tools.collect(),
         max_completion_tokens: params.max_tokens,
-        reasoning_effort: effort,
+        reasoning_effort: &options.effort,
+        verbosity: &options.verbosity,
+        temperature: options.temperature,
+        top_p: options.top_p,
+        parallel_tool_calls: options.parallel(!params.tools.is_empty()),
+        service_tier: &options.service_tier,
+        prompt_cache_options: options.cache_options(),
+        prompt_cache_retention: options.cache_retention(),
         stream: true,
         stream_options: StreamOptions {
             include_usage: true,
         },
     };
 
-    let mut events = Events::new(server.post(PATH, http::written(&request)?).await?);
+    let mut events = Events::new(server.post(PATH, http::written(&request)?, &[]).await?);
     let mut answer = Answer::default();
 
     while let Some(data) = events.next().await? {
@@ -294,9 +328,10 @@ struct Tokens {
     prompt_tokens_details: Option<Cached>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Cached {
     cached_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
 }
 
 /// A failure a server says in the answer. The code is a number in some.
@@ -338,19 +373,18 @@ impl Answer {
         }
 
         if let Some(tokens) = chunk.usage {
-            let cached = tokens
-                .prompt_tokens_details
-                .and_then(|details| details.cached_tokens)
-                .unwrap_or_default();
+            let cached = tokens.prompt_tokens_details.unwrap_or_default();
+            let read = cached.cached_tokens.unwrap_or_default();
+            let written = cached.cache_write_tokens.unwrap_or_default();
 
             self.usage = Usage {
                 input: tokens
                     .prompt_tokens
                     .unwrap_or_default()
-                    .saturating_sub(cached),
+                    .saturating_sub(read + written),
                 output: tokens.completion_tokens.unwrap_or_default(),
-                cache_read: cached,
-                cache_write: 0,
+                cache_read: read,
+                cache_write: written,
             };
         }
 

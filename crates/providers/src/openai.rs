@@ -4,6 +4,7 @@
 //! to use tools with an effort.
 
 mod chat;
+pub mod options;
 pub mod responses;
 
 use async_trait::async_trait;
@@ -15,10 +16,12 @@ use rumbo_serve::wire::{
 use rumbo_serve::{Caller, Failure, Hello, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::Place;
 use crate::config;
 use crate::server::{self, Kind, Server};
+use options::Options;
 use responses::{Responses, Speaker};
 
 const NAME: &str = "openai";
@@ -40,10 +43,10 @@ struct Config {
     /// How many tokens the model's context holds, which these APIs do not
     /// say. 0 is not known.
     context_window: u64,
-    /// The effort of the requests that choose none, as the model names it.
-    /// Empty, none is sent.
-    effort: String,
     api: Api,
+    /// The options of the requests that choose no others.
+    #[serde(flatten)]
+    options: Options,
 }
 
 impl Default for Config {
@@ -52,8 +55,8 @@ impl Default for Config {
             base_url: ADDRESS.to_string(),
             api_key_env: KEY.to_string(),
             context_window: 0,
-            effort: String::new(),
             api: Api::Chat,
+            options: Options::default(),
         }
     }
 }
@@ -121,12 +124,18 @@ impl OpenAi {
         #[derive(Deserialize)]
         struct Model {
             id: String,
+            /// The day it stops answering, when OpenAI has said.
+            shutdown_date: Option<String>,
         }
 
         let models: Models = http::read(self.server.get(MODELS).await?).await?;
 
         let values = models.data.into_iter().map(|model| Listing {
             value: model.id,
+            description: model
+                .shutdown_date
+                .map(|day| format!("shuts down on {day}"))
+                .unwrap_or_default(),
             ..Listing::default()
         });
 
@@ -139,14 +148,17 @@ impl OpenAi {
 #[async_trait]
 impl Provider for OpenAi {
     async fn complete(&self, params: Complete, caller: &Caller) -> Result<Completed, Failure> {
-        let effort = config::effort(params.options.as_ref(), &self.config.effort)?;
-        let effort = effort.as_deref();
+        let options = config::options(
+            &self.config.options,
+            params.options.as_ref(),
+            &options::choices(),
+        )?;
 
         let completed = match self.config.api {
-            Api::Chat => chat::complete(&self.server, &params, effort, caller).await?,
+            Api::Chat => chat::complete(&self.server, &params, &options, caller).await?,
             Api::Responses => {
                 self.responses
-                    .complete(&self.server, &params, effort, caller)
+                    .complete(&self.server, &params, &options, caller)
                     .await?
             }
         };
@@ -165,6 +177,7 @@ impl Provider for OpenAi {
     ) -> Result<Value, Failure> {
         match name {
             "models" => Ok(json!(self.models().await?)),
+            options::EFFORTS => Ok(json!(options::efforts(&[]))),
             name => self.server.invoke(name, caller).await,
         }
     }
@@ -172,9 +185,22 @@ impl Provider for OpenAi {
 
 #[async_trait]
 impl Speaker for Server {
-    async fn ask(&self, body: Vec<u8>, _conversation: &str) -> Result<Response, Failure> {
-        self.post(responses::PATH, body).await
+    fn is_openai(&self) -> bool {
+        is_openai(self.address())
     }
+
+    async fn ask(&self, body: Vec<u8>, _conversation: &str) -> Result<Response, Failure> {
+        self.post(responses::PATH, body, &[]).await
+    }
+}
+
+/// Whether an address is of OpenAI's own API, in any of its regions.
+fn is_openai(address: &str) -> bool {
+    let host = Url::parse(address)
+        .ok()
+        .and_then(|address| address.host_str().map(str::to_string));
+
+    host.is_some_and(|host| host == "api.openai.com" || host.ends_with(".api.openai.com"))
 }
 
 /// Servers say that a prompt does not fit in words of their own. These are
@@ -218,16 +244,7 @@ fn description() -> Description {
             description: "Model to use",
             ..Choice::default()
         }),
-        // The efforts there are depend on the model, so they are not
-        // listed: the server refuses one its model does not know.
-        options: vec![Choice {
-            name: "effort",
-            default: Some(json!("")),
-            description: "How much a reasoning model thinks. The values depend on the model, \
-                          such as minimal, low, medium, and high. Empty, none is sent, and the \
-                          model's own default applies.",
-            ..Choice::default()
-        }],
+        options: options::choices(),
         fields: vec![
             Choice {
                 name: "base_url",
@@ -261,6 +278,30 @@ fn description() -> Description {
                 ..Choice::default()
             },
         ],
-        functions: [models].into_iter().chain(server::functions()).collect(),
+        functions: [models, options::lister()]
+            .into_iter()
+            .chain(server::functions())
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_is_known_by_its_address() {
+        for address in [ADDRESS, "https://eu.api.openai.com/v1"] {
+            assert!(is_openai(address), "{address}");
+        }
+
+        for address in [
+            "http://localhost:11434/v1",
+            "https://api.openai.com.example.com/v1",
+            "https://openrouter.ai/api/v1",
+            "nowhere",
+        ] {
+            assert!(!is_openai(address), "{address}");
+        }
     }
 }

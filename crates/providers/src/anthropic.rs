@@ -1,6 +1,7 @@
 //! The provider of the Claude API, the Messages API of Anthropic.
 
 mod answer;
+mod options;
 mod request;
 
 use std::collections::HashMap;
@@ -9,17 +10,16 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use rumbo_http::{self as http, Events};
-use rumbo_serve::wire::{
-    Choice, Complete, Completed, Description, Function, Kind as Type, Listed, Listing,
-};
+use rumbo_serve::wire::{Choice, Complete, Completed, Description, Function, Listed, Listing};
 use rumbo_serve::{Caller, Failure, Hello, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Place;
-use crate::config;
+use crate::config::{self, tokens};
 use crate::server::{self, Kind, Server};
 use answer::Answer;
+use options::{EFFORTS, Options, THINKINGS};
 
 const NAME: &str = "anthropic";
 
@@ -37,14 +37,17 @@ const MODELS: &str = "/v1/models";
 #[serde(default)]
 struct Config {
     base_url: String,
-    /// The effort of the requests that choose none. Empty, the model's own
-    /// applies.
-    effort: String,
+    /// The region the requests are processed in. Empty, the one of the
+    /// workspace.
+    inference_geo: String,
+    /// The options of the requests that choose no others.
+    #[serde(flatten)]
+    options: Options,
 }
 
 pub struct Anthropic {
     server: Server,
-    effort: String,
+    config: Config,
     /// How many tokens the context of each model asked about holds, when
     /// the API says it.
     windows: Mutex<HashMap<String, Option<u64>>>,
@@ -77,7 +80,7 @@ impl Anthropic {
 
         let provider = Self {
             server: Server::new(place, NAME, &address, kind)?,
-            effort: config.effort,
+            config,
             windows: Mutex::default(),
         };
 
@@ -102,9 +105,9 @@ impl Anthropic {
             listed
                 .values
                 .extend(page.data.into_iter().map(|model| Listing {
+                    description: model.about(),
                     value: model.id,
                     label: model.display_name,
-                    ..Listing::default()
                 }));
 
             match page.last_id {
@@ -148,9 +151,19 @@ impl Anthropic {
 #[async_trait]
 impl Provider for Anthropic {
     async fn complete(&self, params: Complete, caller: &Caller) -> Result<Completed, Failure> {
-        let effort = config::effort(params.options.as_ref(), &self.effort)?;
-        let request = request::of(&params, effort.as_deref());
-        let response = self.server.post(MESSAGES, http::written(&request)?).await?;
+        let options = config::options(
+            &self.config.options,
+            params.options.as_ref(),
+            &options::choices(),
+        )?;
+
+        let request = request::of(&params, &options, &self.config.inference_geo)?;
+        let previews = request.previews().map(|names| ("anthropic-beta", names));
+
+        let response = self
+            .server
+            .post(MESSAGES, http::written(&request)?, previews.as_slice())
+            .await?;
 
         let mut events = Events::new(response);
         let mut answer = Answer::default();
@@ -189,6 +202,46 @@ struct Model {
     #[serde(default)]
     display_name: String,
     max_input_tokens: Option<u64>,
+    max_tokens: Option<u64>,
+    #[serde(default)]
+    capabilities: Value,
+    #[serde(default)]
+    lifecycle: String,
+    retires_at: Option<String>,
+}
+
+impl Model {
+    /// What it takes, for a person to choose it and its options.
+    fn about(&self) -> String {
+        let taken = |of: &str, values: &[&str]| {
+            let is_taken = |value: &&&str| {
+                self.capabilities
+                    .pointer(&format!("{of}/{value}/supported"))
+                    .is_some_and(|supported| supported == true)
+            };
+
+            let values: Vec<&str> = values.iter().filter(is_taken).copied().collect();
+
+            (!values.is_empty()).then(|| values.join(", "))
+        };
+
+        let retires = self.retires_at.as_deref().and_then(|at| at.get(..10));
+
+        let said = [
+            self.max_input_tokens
+                .map(|most| format!("context {}", tokens(most))),
+            self.max_tokens
+                .map(|most| format!("answer {}", tokens(most))),
+            taken("/effort", EFFORTS).map(|efforts| format!("effort {efforts}")),
+            taken("/thinking/types", THINKINGS).map(|types| format!("thinking {types}")),
+            (self.lifecycle == "deprecated").then(|| match retires {
+                Some(day) => format!("deprecated, retires on {day}"),
+                None => "deprecated".to_string(),
+            }),
+        ];
+
+        said.into_iter().flatten().collect::<Vec<_>>().join("; ")
+    }
 }
 
 /// The API has no code of its own for a prompt that does not fit, so its
@@ -211,22 +264,23 @@ fn description() -> Description {
             description: "Claude model to use",
             ..Choice::default()
         }),
-        options: vec![Choice {
-            name: "effort",
-            accepted: &["low", "medium", "high", "xhigh", "max"],
-            default: Some(json!("")),
-            description: "How much the model thinks and how thorough it is. Empty, the model's \
-                          own default applies.",
-            ..Choice::default()
-        }],
-        fields: vec![Choice {
-            name: "base_url",
-            kind: Type::String,
-            default: Some(json!("")),
-            description: "The address of the Claude API; empty, ANTHROPIC_BASE_URL, or else \
-                          Anthropic's own",
-            ..Choice::default()
-        }],
+        options: options::choices(),
+        fields: vec![
+            Choice {
+                name: "base_url",
+                default: Some(json!("")),
+                description: "The address of the Claude API; empty, ANTHROPIC_BASE_URL, or else \
+                              Anthropic's own",
+                ..Choice::default()
+            },
+            Choice {
+                name: "inference_geo",
+                default: Some(json!("")),
+                description: "The region the requests are processed in, such as us or global; \
+                              empty, the one your workspace says",
+                ..Choice::default()
+            },
+        ],
         functions: [models].into_iter().chain(server::functions()).collect(),
     }
 }

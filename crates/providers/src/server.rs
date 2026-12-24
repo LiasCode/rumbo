@@ -75,14 +75,26 @@ impl Server {
     }
 
     pub async fn get(&self, path: &str) -> Result<Response, Failure> {
-        self.send(Method::GET, path, None, self.key()?.as_deref())
+        self.send(Method::GET, path, None, &[], self.key()?.as_deref())
             .await
     }
 
-    /// Sends `body`, which is JSON.
-    pub async fn post(&self, path: &str, body: Vec<u8>) -> Result<Response, Failure> {
-        self.send(Method::POST, path, Some(body), self.key()?.as_deref())
+    /// Sends `body`, which is JSON, with the headers it needs besides those
+    /// of every request.
+    pub async fn post(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+    ) -> Result<Response, Failure> {
+        let key = self.key()?;
+
+        self.send(Method::POST, path, Some(body), headers, key.as_deref())
             .await
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
     }
 
     async fn send(
@@ -90,6 +102,7 @@ impl Server {
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
+        headers: &[(&str, String)],
         key: Option<&str>,
     ) -> Result<Response, Failure> {
         let mut request = self
@@ -98,6 +111,10 @@ impl Server {
 
         if let Some((name, value)) = self.kind.header {
             request = request.header(name, value);
+        }
+
+        for (name, value) in headers {
+            request = request.header(*name, value);
         }
 
         if let Some(key) = key {
@@ -176,7 +193,7 @@ impl Server {
 
         caller.say("checking the key");
 
-        self.send(Method::GET, self.kind.models, None, Some(key))
+        self.send(Method::GET, self.kind.models, None, &[], Some(key))
             .await
             .map_err(|failure| failure.of("the key was not stored"))?;
 

@@ -139,6 +139,7 @@ pub enum Kind {
     #[default]
     String,
     Number,
+    Boolean,
 }
 
 /// One thing a program can be asked to do for the person.

@@ -381,7 +381,15 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
     let server = Server::start(|sent| match sent.path.as_str() {
         "/v1/models?limit=1000" => answer(
             200,
-            json!({"data": [{"id": MODEL, "display_name": "Claude Opus 5.5"}],
+            json!({"data": [{"id": MODEL, "display_name": "Claude Opus 5.5",
+                "max_input_tokens": 1_000_000, "max_tokens": 128_000, "lifecycle": "deprecated",
+                "retires_at": "2027-01-22T00:00:00Z",
+                "capabilities": {
+                    "effort": {"supported": true, "low": {"supported": true},
+                        "high": {"supported": true}, "xhigh": null, "max": {"supported": false}},
+                    "thinking": {"supported": true, "types": {
+                        "adaptive": {"supported": true}, "enabled": {"supported": false}}},
+                }}],
                 "has_more": true, "first_id": MODEL, "last_id": MODEL}),
         ),
         "/v1/models?limit=1000&after_id=claude-opus-5-5" => answer(
@@ -405,7 +413,9 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
     assert_eq!(hello["name"], "anthropic");
     assert_eq!(
         hello["config"],
-        json!({"base_url": server.address, "effort": "low"})
+        json!({"base_url": server.address, "inference_geo": "", "effort": "low",
+            "thinking": "", "thinking_budget": 0, "speed": "", "fallback": "", "task_budget": 0,
+            "cache_ttl": "", "service_tier": "", "parallel_tools": true})
     );
     assert_eq!(hello["model"]["values"], "models");
     assert_eq!(hello["options"][0]["name"], "effort");
@@ -426,7 +436,9 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
             .await
             .unwrap(),
         json!({"values": [
-            {"value": MODEL, "label": "Claude Opus 5.5"},
+            {"value": MODEL, "label": "Claude Opus 5.5",
+                "description": "context 1M; answer 128k; effort low, high; thinking adaptive; \
+                                deprecated, retires on 2027-01-22"},
             {"value": "claude-haiku-5-5", "label": "Claude Haiku 5.5"},
         ]})
     );
@@ -459,6 +471,173 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
 
     assert!(refused.starts_with("invalid options: "), "{refused}");
     assert!(host.invoke("dance").await.unwrap_err().1.contains("dance"));
+}
+
+#[tokio::test]
+async fn each_option_goes_as_the_api_takes_it() {
+    let server = Server::start(|_| events(&answered(&[], "end_turn"))).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = Host::start(Which::Anthropic, home.path(), KEY);
+
+    host.initialize(json!({"base_url": server.address, "inference_geo": "us"}))
+        .await
+        .unwrap();
+
+    let mut params = said(MODEL, "hi");
+
+    params["tools"] = json!([{"name": "bash", "schema": {}}]);
+
+    host.complete(params.clone()).await.unwrap();
+
+    let plain = server.last("/v1/messages");
+
+    assert_eq!(plain.body["inference_geo"], "us");
+    assert!(!plain.headers.contains_key("anthropic-beta"));
+
+    for (options, fields, preview) in [
+        (
+            json!({"thinking": "adaptive"}),
+            json!({"thinking": {"type": "adaptive"}}),
+            None,
+        ),
+        // A budget is only of the thinking that takes one.
+        (
+            json!({"thinking": "disabled", "thinking_budget": 2000}),
+            json!({"thinking": {"type": "disabled"}}),
+            None,
+        ),
+        (
+            json!({"thinking": "enabled", "thinking_budget": 2000}),
+            json!({"thinking": {"type": "enabled", "budget_tokens": 2000}}),
+            None,
+        ),
+        (
+            json!({"speed": "fast"}),
+            json!({"speed": "fast"}),
+            Some("fast-mode-2026-02-01"),
+        ),
+        (
+            json!({"task_budget": 50000}),
+            json!({"output_config": {"task_budget": {"type": "tokens", "total": 50000}}}),
+            Some("task-budgets-2026-03-13"),
+        ),
+        (
+            json!({"fallback": "default"}),
+            json!({"fallbacks": "default"}),
+            Some("server-side-fallback-2026-07-01"),
+        ),
+        (
+            json!({"fallback": "claude-a, claude-b", "speed": "fast"}),
+            json!({"fallbacks": [{"model": "claude-a"}, {"model": "claude-b"}], "speed": "fast"}),
+            Some("server-side-fallback-2026-07-01,fast-mode-2026-02-01"),
+        ),
+        (
+            json!({"cache_ttl": "1h"}),
+            json!({"cache_control": {"type": "ephemeral", "ttl": "1h"}}),
+            None,
+        ),
+        (
+            json!({"service_tier": "standard_only"}),
+            json!({"service_tier": "standard_only"}),
+            None,
+        ),
+        (
+            json!({"parallel_tools": false}),
+            json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}),
+            None,
+        ),
+    ] {
+        params["options"] = options.clone();
+
+        host.complete(params.clone()).await.unwrap();
+
+        let sent = server.last("/v1/messages");
+        let mut expected = plain.body.clone();
+
+        for (name, value) in fields.as_object().unwrap() {
+            expected[name] = value.clone();
+        }
+
+        assert_eq!(sent.body, expected, "{options}");
+        assert_eq!(
+            sent.headers.get("anthropic-beta").map(String::as_str),
+            preview,
+            "{options}"
+        );
+    }
+
+    params["options"] = json!({"thinking": "enabled"});
+
+    let (_, refused) = host.complete(params).await.unwrap_err();
+
+    assert!(refused.contains("set thinking_budget"), "{refused}");
+}
+
+// The model that takes over goes on from the text alone, and the API takes
+// back nothing else of what the one that declined wrote.
+#[tokio::test]
+async fn an_answer_another_model_took_over_goes_back_as_the_api_takes_it() {
+    let mark = json!({"type": "fallback", "from": {"model": MODEL}, "to": {"model": "claude-b"},
+        "trigger": {"type": "refusal", "category": "cyber"}});
+
+    let thinking = |signature: &str| {
+        (
+            json!({"type": "thinking", "thinking": "", "signature": signature}),
+            vec![],
+        )
+    };
+
+    let blocks = [
+        thinking("sig-a"),
+        text("Let me "),
+        (
+            json!({"type": "tool_use", "id": "toolu_a", "name": "bash", "input": {}}),
+            vec![],
+        ),
+        (mark.clone(), vec![]),
+        thinking("sig-b"),
+        text("look."),
+    ];
+
+    let server = Server::start(move |_| events(&answered(&blocks, "end_turn"))).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home).await;
+    let mut params = said(MODEL, "hi");
+
+    let answer = host.complete(params.clone()).await.unwrap();
+
+    let kept = json!({"type": "thinking", "thinking": "", "signature": "sig-b"});
+
+    assert_eq!(
+        answer["message"]["content"],
+        json!([
+            {"type": "text", "text": "Let me "},
+            {"type": "opaque", "data": mark},
+            {"type": "opaque", "data": kept},
+            {"type": "text", "text": "look."},
+        ])
+    );
+
+    // The mark needs the preview also when no model can take over now.
+    params["messages"].as_array_mut().unwrap().extend([
+        answer["message"].clone(),
+        json!({"role": "user", "content": [{"type": "text", "text": "go on"}]}),
+    ]);
+
+    host.complete(params).await.unwrap();
+
+    let sent = server.last("/v1/messages");
+
+    assert_eq!(
+        sent.body["messages"][1]["content"],
+        json!([
+            {"type": "text", "text": "Let me "}, mark, kept, {"type": "text", "text": "look."},
+        ])
+    );
+    assert_eq!(
+        sent.headers["anthropic-beta"],
+        "server-side-fallback-2026-07-01"
+    );
 }
 
 #[tokio::test]

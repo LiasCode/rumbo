@@ -3,6 +3,7 @@
 //! reasoning a model wrote goes back to it as it came, encrypted.
 
 use std::collections::HashSet;
+use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::options::{CacheOptions, Options};
+
 pub const PATH: &str = "/responses";
 
 /// Asks the server for the reasoning of a model in a form it takes back.
@@ -23,11 +26,22 @@ const ENCRYPTED: &str = "reasoning.encrypted_content";
 /// provider keeps, so they skip it.
 const KEPT: &str = "openai.reasoning";
 
+/// The type of the opaque data that says what the text after it is of the
+/// answer: its end, or a comment on the way there. A model that is not told
+/// it again takes its comments for answers, and can stop early.
+const PHASE: &str = "openai.phase";
+
 /// A server that speaks this API.
 #[async_trait]
 pub trait Speaker: Sync {
     /// Whether a request can limit the length of the answer.
     const TAKES_LIMITS: bool = true;
+
+    /// Whether the models are OpenAI's own. Those since GPT-6.2 put the
+    /// instructions of a request after its input, where the cache does not
+    /// reach them, so they go as the first message of the input instead,
+    /// which not every other server takes.
+    fn is_openai(&self) -> bool;
 
     /// Sends a request, which is JSON, of the conversation that has this
     /// name for the server's cache.
@@ -58,14 +72,28 @@ struct Request<'a> {
     tools: Vec<Tool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Reasoning::is_empty")]
+    reasoning: Reasoning<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning: Option<Reasoning<'a>>,
+    text: Option<Text<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    service_tier: &'a str,
     store: bool,
     /// Sends every request of a conversation to the servers that hold the
     /// start of it. Without it the server picks one by the first tokens
     /// alone, and can miss the cache the request before filled.
     #[serde(skip_serializing_if = "String::is_empty")]
     prompt_cache_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_options: Option<CacheOptions<'a>>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    prompt_cache_retention: &'a str,
     #[serde(skip_serializing_if = "<[&str]>::is_empty")]
     include: &'static [&'static str],
     stream: bool,
@@ -73,7 +101,25 @@ struct Request<'a> {
 
 #[derive(Serialize)]
 struct Reasoning<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
     effort: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    mode: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    context: &'a str,
+}
+
+impl Reasoning<'_> {
+    fn is_empty(&self) -> bool {
+        [self.effort, self.mode, self.context]
+            .iter()
+            .all(|chosen| chosen.is_empty())
+    }
+}
+
+#[derive(Serialize)]
+struct Text<'a> {
+    verbosity: &'a str,
 }
 
 #[derive(Serialize)]
@@ -92,8 +138,10 @@ struct Tool<'a> {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Item<'a> {
     Message {
-        role: Role,
+        role: Speaking,
         content: Content<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<&'a str>,
     },
     FunctionCall {
         call_id: &'a str,
@@ -107,6 +155,24 @@ enum Item<'a> {
     /// Reasoning, as the server gave it.
     #[serde(untagged)]
     Kept(&'a Value),
+}
+
+/// Who says a message.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Speaking {
+    Developer,
+    User,
+    Assistant,
+}
+
+impl From<Role> for Speaking {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::User => Self::User,
+            Role::Assistant => Self::Assistant,
+        }
+    }
 }
 
 /// A text, or a list of parts when it goes with images.
@@ -138,10 +204,20 @@ impl Responses {
         &self,
         server: &S,
         params: &Complete,
-        effort: Option<&str>,
+        options: &Options,
         caller: &Caller,
     ) -> Result<Completed, Failure> {
-        let mut request = request(params, effort);
+        let mut request = request(params, options);
+
+        if server.is_openai() && !request.instructions.is_empty() {
+            let instructions = Item::Message {
+                role: Speaking::Developer,
+                content: Content::Text(mem::take(&mut request.instructions)),
+                phase: None,
+            };
+
+            request.input.insert(0, instructions);
+        }
 
         if !S::TAKES_LIMITS {
             request.max_output_tokens = None;
@@ -186,7 +262,7 @@ async fn ask<S: Speaker>(server: &S, request: &Request<'_>) -> Result<Response, 
         .await
 }
 
-fn request<'a>(params: &'a Complete, effort: Option<&'a str>) -> Request<'a> {
+fn request<'a>(params: &'a Complete, options: &'a Options) -> Request<'a> {
     let tools = params.tools.iter().map(|tool| Tool {
         kind: "function",
         name: &tool.name,
@@ -206,9 +282,22 @@ fn request<'a>(params: &'a Complete, effort: Option<&'a str>) -> Request<'a> {
         input: input.collect(),
         tools: tools.collect(),
         max_output_tokens: params.max_tokens,
-        reasoning: effort.map(|effort| Reasoning { effort }),
+        reasoning: Reasoning {
+            effort: &options.effort,
+            mode: &options.reasoning_mode,
+            context: &options.reasoning_context,
+        },
+        text: (!options.verbosity.is_empty()).then_some(Text {
+            verbosity: &options.verbosity,
+        }),
+        temperature: options.temperature,
+        top_p: options.top_p,
+        parallel_tool_calls: options.parallel(!params.tools.is_empty()),
+        service_tier: &options.service_tier,
         store: false,
         prompt_cache_key: cache_key(params),
+        prompt_cache_options: options.cache_options(),
+        prompt_cache_retention: options.cache_retention(),
         include: &[ENCRYPTED],
         stream: true,
     }
@@ -248,6 +337,7 @@ fn cache_key(params: &Complete) -> String {
 /// The items a message is for this API, in the order of its blocks.
 fn items<'a>(message: &'a Message, model: &str) -> Vec<Item<'a>> {
     let blocks = &message.content;
+    let mut phase = None;
 
     let item = |(index, block): (usize, &'a Block)| match block {
         // The images a person gave come before their words.
@@ -259,12 +349,13 @@ fn items<'a>(message: &'a Message, model: &str) -> Vec<Item<'a>> {
             }
 
             Some(Item::Message {
-                role: message.role,
+                role: message.role.into(),
                 content: if images.is_empty() {
                     Content::Text(text)
                 } else {
                     Content::Parts(parts)
                 },
+                phase,
             })
         }
 
@@ -292,6 +383,12 @@ fn items<'a>(message: &'a Message, model: &str) -> Vec<Item<'a>> {
             },
         }),
 
+        Block::Opaque { data } if is_of(data, PHASE, model) => {
+            phase = data.get("phase").and_then(Value::as_str);
+
+            None
+        }
+
         Block::Opaque { data } => kept(data, model, &blocks[index + 1..]).map(Item::Kept),
     };
 
@@ -302,17 +399,22 @@ fn items<'a>(message: &'a Message, model: &str) -> Vec<Item<'a>> {
 /// the only one that can read it, and what it led to is in `later`, the
 /// blocks after it, as the server asks.
 fn kept<'a>(data: &'a Value, model: &str, later: &[Block]) -> Option<&'a Value> {
-    let has = |name: &str, value: &str| data.get(name).and_then(Value::as_str) == Some(value);
-
     let led = later
         .iter()
         .any(|block| matches!(block, Block::Text { .. } | Block::ToolCall { .. }));
 
-    if !has("type", KEPT) || !has("model", model) || !led {
+    if !is_of(data, KEPT, model) || !led {
         return None;
     }
 
     data.get("item")
+}
+
+/// Whether opaque data is of the type `kind`, and `model` left it.
+fn is_of(data: &Value, kind: &str, model: &str) -> bool {
+    let has = |name: &str, value: &str| data.get(name).and_then(Value::as_str) == Some(value);
+
+    has("type", kind) && has("model", model)
 }
 
 /// An event of an answer. Each has only the fields of its type.
@@ -357,10 +459,12 @@ struct Tokens {
     input_tokens_details: Option<Cached>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Cached {
     #[serde(default)]
     cached_tokens: u64,
+    #[serde(default)]
+    cache_write_tokens: u64,
 }
 
 /// Reads an answer to the event that ends it, saying its text as it comes.
@@ -431,6 +535,13 @@ fn completed(ended: Ended, model: &str) -> Completed {
 
             "message" => {
                 let parts = item.get("content").and_then(Value::as_array);
+                let phase = text(&item, "phase");
+
+                if !phase.is_empty() {
+                    content.push(Block::Opaque {
+                        data: json!({"type": PHASE, "model": model, "phase": phase}),
+                    });
+                }
 
                 for part in parts.into_iter().flatten() {
                     let refusal = text(part, "type") == "refusal";
@@ -473,10 +584,10 @@ fn completed(ended: Ended, model: &str) -> Completed {
 
     let tokens = ended.usage.unwrap_or_default();
 
-    let cached = tokens
-        .input_tokens_details
-        .map(|details| details.cached_tokens)
-        .unwrap_or_default();
+    let Cached {
+        cached_tokens: read,
+        cache_write_tokens: written,
+    } = tokens.input_tokens_details.unwrap_or_default();
 
     Completed {
         message: Message {
@@ -485,10 +596,10 @@ fn completed(ended: Ended, model: &str) -> Completed {
         },
         stop,
         usage: Usage {
-            input: tokens.input_tokens.saturating_sub(cached),
+            input: tokens.input_tokens.saturating_sub(read + written),
             output: tokens.output_tokens,
-            cache_read: cached,
-            cache_write: 0,
+            cache_read: read,
+            cache_write: written,
         },
         context_window: None,
     }
