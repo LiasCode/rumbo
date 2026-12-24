@@ -41,7 +41,7 @@ installers replace the binary, not your configuration or sessions.
 ```sh
 rumbo version                # check the installed version
 rumbo update                 # latest stable release
-rumbo update 0.15.0          # a specific published release
+rumbo update 0.16.0          # a specific published release
 ```
 
 `rumbo update` uses the installer built into the program and only replaces
@@ -54,7 +54,7 @@ binaries in the locations above. You can also rerun the installer.
   `shasum -a 256` or `Get-FileHash`, then extract `rumbo` (`rumbo.exe` on
   Windows) into a directory on your `PATH`.
 - **Cargo:** install from the repository with a current Rust toolchain.
-  Repeat with `--force` to reinstall. Add `--tag v0.15.0` to build that release.
+  Repeat with `--force` to reinstall. Add `--tag v0.16.0` to build that release.
 
 ```sh
 cargo install --git https://github.com/LiasCode/rumbo.git --locked rumbo-cli

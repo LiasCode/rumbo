@@ -5,6 +5,8 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+## 0.16.0 (2026-12-24)
+
 - The terminal UI goes from one session to another without closing:
   `/sessions` finds one of this directory, or of any with Tab, `/new` starts
   a new one, and `/branch` goes on in the branch it makes. The session you
