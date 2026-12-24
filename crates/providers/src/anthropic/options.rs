@@ -23,6 +23,11 @@ pub const THINKINGS: &[&str] = &[ADAPTIVE, "between_tools", "disabled", ENABLED]
 pub const UPDATES: &str = "updates";
 pub const TITLES: &str = "titles";
 
+/// How many tokens of a page the model reads unless a person says otherwise.
+/// Without a limit one page can fill most of the context, and every request
+/// after it pays for that again.
+const PAGE: u32 = 25_000;
+
 /// The options of a request. The API decides on each that is empty.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,7 +70,7 @@ impl Default for Options {
             web_search: false,
             web_fetch: false,
             web_max_uses: 0,
-            web_fetch_tokens: 0,
+            web_fetch_tokens: PAGE,
             reach: Reach::default(),
         }
     }
@@ -185,8 +190,9 @@ pub fn choices() -> Vec<Choice> {
         Choice {
             name: "web_fetch_tokens",
             kind: Type::Number,
-            default: Some(json!(0)),
-            description: "How many tokens of each page the model reads at most. 0, no limit.",
+            default: Some(json!(PAGE)),
+            description: "About how many tokens of each page the model reads at most. 0, no \
+                          limit: a long page can then fill most of the context.",
             ..Choice::default()
         },
     ];

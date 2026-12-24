@@ -417,7 +417,7 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
             "thinking": "", "thinking_budget": 0, "thinking_display": "", "speed": "",
             "fallback": "", "task_budget": 0, "cache_ttl": "", "service_tier": "",
             "parallel_tools": true, "web_search": false, "web_fetch": false,
-            "web_max_uses": 0, "web_fetch_tokens": 0, "web_domains": "",
+            "web_max_uses": 0, "web_fetch_tokens": 25000, "web_domains": "",
             "web_blocked_domains": "", "web_country": ""})
     );
     assert_eq!(hello["model"]["values"], "models");
@@ -575,6 +575,18 @@ async fn each_option_goes_as_the_api_takes_it() {
         (
             json!({"web_search": true}),
             json!({"tools": [bash, {"type": "web_search_20250305", "name": "web_search"}]}),
+            None,
+        ),
+        // A page is cut unless a person says otherwise.
+        (
+            json!({"web_fetch": true}),
+            json!({"tools": [bash, {"type": "web_fetch_20250910", "name": "web_fetch",
+                "max_content_tokens": 25000}]}),
+            None,
+        ),
+        (
+            json!({"web_fetch": true, "web_fetch_tokens": 0}),
+            json!({"tools": [bash, {"type": "web_fetch_20250910", "name": "web_fetch"}]}),
             None,
         ),
         (
@@ -793,9 +805,6 @@ async fn what_the_model_thinks_and_searches_is_told_and_goes_back() {
         ])
     );
 
-    // The model read the conversation twice, and both count.
-    assert_eq!(answer["usage"]["context"], (12 + 300 + 20) / 2 + 25);
-
     // It all goes back as it came, also when it cannot search any more.
     let mut params = after(&answer, json!([{"type": "text", "text": "thanks"}]));
 
@@ -809,10 +818,62 @@ async fn what_the_model_thinks_and_searches_is_told_and_goes_back() {
     );
 }
 
-// The API says what the model read each time, and the last one is what the
-// conversation takes.
+// The usage of an answer is the sum of what the model read each time, and the
+// conversation takes what it read the last.
 #[tokio::test]
 async fn what_a_conversation_takes_is_what_the_model_read_last() {
+    let search = || served("srv_1", "web_search", "{\"query\": \"go\"}");
+    let page = || (found("srv_1"), vec![]);
+
+    let call = || {
+        (
+            json!({"type": "tool_use", "id": "toolu_1", "name": "bash", "input": {}}),
+            vec![],
+        )
+    };
+
+    // It read 332 tokens the first time.
+    for (read, blocks, context) in [
+        (332, vec![text("Hi.")], Value::Null),
+        (
+            332 + 5000,
+            vec![search(), page(), text("Found.")],
+            json!(5025),
+        ),
+        // Two searches at once are one round.
+        (
+            332 + 5000,
+            vec![search(), search(), page(), page(), text("Found.")],
+            json!(5025),
+        ),
+        // It grew as much each time.
+        (
+            332 + 1332 + 2332,
+            vec![search(), page(), search(), page(), text("Found.")],
+            json!(2357),
+        ),
+        // What a call of before found was there the first time.
+        (332, vec![page(), text("Found.")], json!(357)),
+        // The API did not run this one yet.
+        (332, vec![search(), call()], json!(357)),
+    ] {
+        let mut told = answered(&blocks, "end_turn");
+        let last = told.len() - 2;
+
+        told[last]["usage"] = json!({"input_tokens": read - 320, "output_tokens": 25});
+
+        let server = Server::start(move |_| events(&told)).await;
+        let home = tempfile::tempdir().unwrap();
+        let mut host = started(&server, &home).await;
+        let answer = host.complete(said(MODEL, "hi")).await.unwrap();
+
+        assert_eq!(answer["usage"]["context"], context, "{read}");
+    }
+}
+
+// When the API says what the model read each time, nothing is worked out.
+#[tokio::test]
+async fn what_the_model_read_each_time_is_taken_as_the_api_says_it() {
     let mut told = answered(
         &[
             served("srv_1", "web_search", "{\"query\": \"go\"}"),

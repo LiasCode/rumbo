@@ -17,6 +17,10 @@ pub struct Answer {
     parts: Vec<Part>,
     stop: Stop,
     usage: Usage,
+    /// How many tokens the model read the first time. It reads the
+    /// conversation again after each round of tools the API runs, and the
+    /// usage is the sum.
+    first_read: u64,
     /// What the conversation took the last time the model read it, when the
     /// API says it of each time.
     last_reading: Option<u64>,
@@ -183,7 +187,10 @@ impl Answer {
             .map_err(|error| Failure::new(format!("an event of the answer: {error}")))?;
 
         match event {
-            Event::MessageStart { message } => self.count(&message.usage),
+            Event::MessageStart { message } => {
+                self.count(&message.usage);
+                self.first_read = self.read();
+            }
 
             Event::ContentBlockStart {
                 index,
@@ -204,7 +211,9 @@ impl Answer {
             Event::ContentBlockDelta { index, delta } => {
                 match &delta {
                     Delta::TextDelta { text } => caller.say(text),
-                    Delta::ThinkingDelta { thinking } => caller.think(thinking),
+                    Delta::ThinkingDelta { thinking } if !thinking.is_empty() => {
+                        caller.think(thinking);
+                    }
                     _ => {}
                 }
 
@@ -307,21 +316,43 @@ impl Answer {
         }
     }
 
-    /// What the conversation takes, when the API ran tools: the model read
-    /// it again after each, and what is counted is the sum. Without what
-    /// each time took, it is about their mean.
-    fn context(&self) -> Option<u64> {
-        let served = |part: &&Part| matches!(part, Part::Served { .. });
-        let calls = self.parts.iter().filter(served).count() as u64;
+    /// How many tokens of the conversation the model read, all the times.
+    fn read(&self) -> u64 {
+        self.usage.input + self.usage.cache_read + self.usage.cache_write
+    }
 
-        if calls == 0 && !self.parts.iter().any(|part| matches!(part, Part::Found(_))) {
+    /// What the conversation takes, when the API ran tools. What they found
+    /// stays in it, so it is what the model read the last time. When the API
+    /// does not say that, it is the rest of what was read, if it was read
+    /// twice, and with more times it is taken to have grown evenly.
+    fn context(&self) -> Option<u64> {
+        let is_found = |part: &Part| matches!(part, Part::Found(_));
+
+        let ran = |part: &Part| matches!(part, Part::Served { .. } | Part::Found(_));
+
+        if !self.parts.iter().any(ran) {
             return None;
         }
 
-        let read = self.usage.input + self.usage.cache_read + self.usage.cache_write;
+        // Results that start an answer are of calls the one before left, and
+        // were there the first time.
+        let rounds = self
+            .parts
+            .iter()
+            .skip_while(|part| is_found(part))
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|pair| is_found(pair[0]) && !is_found(pair[1]))
+            .count() as u64;
 
-        self.last_reading
-            .or(Some(read / (calls + 1) + self.usage.output))
+        let read = match rounds {
+            0 => self.read(),
+            _ => (2 * self.read() / (rounds + 1))
+                .saturating_sub(self.first_read)
+                .max(self.first_read),
+        };
+
+        self.last_reading.or(Some(read + self.usage.output))
     }
 }
 
