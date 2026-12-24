@@ -10,6 +10,21 @@ it. The commits hold the reasons.
   a new one, and `/branch` goes on in the branch it makes. The session you
   leave is closed, with the commands the model left running in it. If a run
   or a command of yours is in progress, you are asked first.
+- Tool results can be opened and folded in the terminal UI: Ctrl-O shows
+  them all normal, expanded, or compact, and a click changes one. A
+  successful edit shows the lines it replaced.
+- Go through a conversation while the agent works: Ctrl-F finds text in it,
+  tool output included, and Ctrl-N reviews it line by line, jumps between
+  your messages and the errors, and copies the lines you select, in a
+  terminal that supports OSC 52.
+- Drafts are easier to write in the terminal UI. Ctrl-Z and Ctrl-Y undo and
+  redo, Ctrl-R searches what you asked before, Ctrl-G opens the draft in
+  `$EDITOR`, and a long paste is folded until Ctrl-P shows it.
+- Type `@` in the terminal UI to find a file of the project and write its
+  path. Only the path is sent. Commands are found by some of their letters,
+  too.
+- The terminal UI shows what you told a run until the model gets it, and
+  the tokens reported so far with Ctrl-T.
 
 ## 0.15.0 (2026-12-21)
 
