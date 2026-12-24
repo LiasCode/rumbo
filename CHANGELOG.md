@@ -5,6 +5,8 @@ it. The commits hold the reasons.
 
 ## Unreleased
 
+## 0.17.0 (2026-12-24)
+
 - The providers rumbo comes with have the options the services have now.
   `rumbo provider show <name>` says what each one does, and `-o` chooses it
   for a session:
