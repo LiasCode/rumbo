@@ -158,8 +158,11 @@ async fn what_was_already_asked_is_run_and_shown_as_it_happens() {
 
         host.event(run, json!({"type": "context", "sections": ["instructions", "skills"]}))
             .await;
+        host.event(run, json!({"type": "thought", "text": "The test "})).await;
+        host.event(run, json!({"type": "thought", "text": "fails.\n"})).await;
         host.event(run, json!({"type": "text", "text": "Let me "})).await;
         host.event(run, json!({"type": "text", "text": "look"})).await;
+        host.event(run, json!({"type": "thought", "text": "web search: err"})).await;
         host.event(run, json!({"type": "turn", "usage": {"input": 10, "output": 4, "cache_write": 90}, "context": 104, "window": 200000}))
             .await;
         host.event(run, json!({"type": "tool_started", "name": "bash", "args": {"command": "cargo test\necho done"}}))
@@ -173,6 +176,7 @@ async fn what_was_already_asked_is_run_and_shown_as_it_happens() {
         host.event(run, json!({"type": "log", "source": "host", "text": "request failed (busy); retrying in 2 s"}))
             .await;
         host.event(run, json!({"type": "something new", "text": "not shown"})).await;
+        host.event(run, json!({"type": "thought", "text": "That"})).await;
         host.event(run, json!({"type": "text", "text": "Fixed.\n"})).await;
         host.event(run, json!({"type": "turn", "usage": {"input": 5, "output": 2, "cache_read": 100}, "context": 150, "window": 200000}))
             .await;
@@ -192,10 +196,13 @@ async fn what_was_already_asked_is_run_and_shown_as_it_happens() {
     assert_eq!(
         shown.status,
         "context: instructions, skills\n\
+         The test fails.\n\
+         web search: err\n\
          > bash cargo test\n\
          \x20 failed: error: it failed\n\
          > read src/lib.rs\n\
          request failed (busy); retrying in 2 s\n\
+         That\n\
          session: ab12cd34\n\
          tokens: 105 in, 100 cached, 6 out\n\
          context 0% of 200k\n"

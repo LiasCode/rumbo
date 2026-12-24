@@ -355,6 +355,11 @@ async fn each_option_goes_as_each_api_takes_it() {
             json!({"reasoning": {"mode": "pro", "context": "all_turns"}}),
         ),
         (
+            json!({"reasoning_summary": "auto"}),
+            None,
+            json!({"reasoning": {"summary": "auto"}}),
+        ),
+        (
             json!({"verbosity": "low"}),
             Some(json!({"verbosity": "low"})),
             json!({"text": {"verbosity": "low"}}),
@@ -416,6 +421,113 @@ async fn each_option_goes_as_each_api_takes_it() {
             assert_eq!(server.last(path).body, expected, "{path} {options}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_model_that_can_search_says_what_it_looks_for() {
+    let search = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
+        "action": {"type": "search", "queries": ["go release", "go 1.27"]}});
+    let page = json!({"type": "web_search_call", "id": "ws_2", "status": "completed",
+        "action": {"type": "open_page", "url": "https://go.dev/dl/"}});
+
+    let server = Server::start({
+        let (search, page) = (search.clone(), page.clone());
+
+        // The event that ends it does not repeat what the answer holds.
+        move |_| {
+            events(&[
+                json!({"type": "response.reasoning_summary_text.delta", "delta": "**Look"}),
+                json!({"type": "response.reasoning_summary_text.delta", "delta": "ing**"}),
+                json!({"type": "response.reasoning_summary_text.done", "text": "**Looking**"}),
+                json!({"type": "response.output_item.done", "output_index": 0, "item": search}),
+                json!({"type": "response.output_item.done", "output_index": 1, "item": page}),
+                json!({"type": "response.output_text.delta", "delta": "1.27"}),
+                json!({"type": "response.output_item.done", "output_index": 2, "item":
+                    {"type": "message", "content": [{"type": "output_text", "text": "1.27"}]}}),
+                json!({"type": "response.completed", "response": {"output": [],
+                    "usage": {"input_tokens": 3000, "output_tokens": 50}}}),
+            ])
+        }
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+
+    let mut host = started(
+        &server,
+        &home,
+        json!({"api": "responses", "web_search": true}),
+    )
+    .await;
+
+    let mut params = said(MODEL, "which go is the latest?");
+    let answer = host.complete(params.clone()).await.unwrap();
+
+    assert_eq!(
+        server.last("/responses").body["tools"],
+        json!([{"type": "web_search", "user_location": {"type": "approximate"}}])
+    );
+
+    assert_eq!(host.said, ["1.27"]);
+    assert_eq!(
+        host.thought,
+        "**Looking**\nweb search: go release; go 1.27\nweb page: https://go.dev/dl/\n"
+    );
+
+    // It read the conversation three times, and each counts, but the next
+    // request takes one.
+    assert_eq!(
+        answer["usage"],
+        json!({"input": 3000, "output": 50, "cache_read": 0, "cache_write": 0,
+            "context": 1050})
+    );
+
+    // What it looked for goes back to it, and to no other model.
+    let asked = |text: &str| json!({"type": "message", "role": "user", "content": text});
+    let answered = json!({"type": "message", "role": "assistant", "content": "1.27"});
+
+    params["messages"].as_array_mut().unwrap().extend([
+        answer["message"].clone(),
+        said(MODEL, "thanks")["messages"][0].clone(),
+    ]);
+
+    params["options"] = json!({"web_search_live": false, "web_search_context": "low",
+        "web_search_budget": "unlimited", "web_domains": "go.dev, docs.rs",
+        "web_blocked_domains": "example.com", "web_country": "ES"});
+
+    for (model, searched) in [(MODEL, vec![search, page]), ("another", vec![])] {
+        params["model"] = json!(model);
+
+        host.complete(params.clone()).await.unwrap();
+
+        let body = server.last("/responses").body;
+
+        let expected: Vec<Value> = [asked("which go is the latest?")]
+            .into_iter()
+            .chain(searched)
+            .chain([answered.clone(), asked("thanks")])
+            .collect();
+
+        assert_eq!(body["input"], json!(expected), "{model}");
+
+        assert_eq!(
+            body["tools"],
+            json!([{"type": "web_search", "external_web_access": false,
+                "search_context_size": "low", "return_token_budget": "unlimited",
+                "user_location": {"type": "approximate", "country": "ES"},
+                "filters": {"allowed_domains": ["go.dev", "docs.rs"],
+                    "blocked_domains": ["example.com"]}}])
+        );
+    }
+
+    // The other API has no such search.
+    let (_, refused) = started(&server, &home, json!({"web_search": true}))
+        .await
+        .complete(said(MODEL, "hi"))
+        .await
+        .unwrap_err();
+
+    assert!(refused.contains("set api to responses"), "{refused}");
 }
 
 // What a model says on the way to its answer goes back as that, and only to
@@ -663,8 +775,10 @@ async fn it_says_every_default_and_refuses_what_it_does_not_have() {
         hello["config"],
         json!({"base_url": "http://localhost:11434/v1", "api_key_env": "OPENAI_API_KEY",
             "context_window": 0, "api": "chat", "effort": "", "reasoning_mode": "",
-            "reasoning_context": "", "verbosity": "", "service_tier": "", "cache_ttl": "",
-            "parallel_tools": true})
+            "reasoning_context": "", "reasoning_summary": "", "verbosity": "",
+            "service_tier": "", "cache_ttl": "", "parallel_tools": true, "web_search": false,
+            "web_search_live": true, "web_search_context": "", "web_search_budget": "",
+            "web_domains": "", "web_blocked_domains": "", "web_country": ""})
     );
 
     // Each field can be set, so each is described, the effort as an option.

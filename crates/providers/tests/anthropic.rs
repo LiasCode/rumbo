@@ -414,8 +414,11 @@ async fn it_describes_itself_and_takes_the_options_it_describes() {
     assert_eq!(
         hello["config"],
         json!({"base_url": server.address, "inference_geo": "", "effort": "low",
-            "thinking": "", "thinking_budget": 0, "speed": "", "fallback": "", "task_budget": 0,
-            "cache_ttl": "", "service_tier": "", "parallel_tools": true})
+            "thinking": "", "thinking_budget": 0, "thinking_display": "", "speed": "",
+            "fallback": "", "task_budget": 0, "cache_ttl": "", "service_tier": "",
+            "parallel_tools": true, "web_search": false, "web_fetch": false,
+            "web_max_uses": 0, "web_fetch_tokens": 0, "web_domains": "",
+            "web_blocked_domains": "", "web_country": ""})
     );
     assert_eq!(hello["model"]["values"], "models");
     assert_eq!(hello["options"][0]["name"], "effort");
@@ -494,6 +497,8 @@ async fn each_option_goes_as_the_api_takes_it() {
     assert_eq!(plain.body["inference_geo"], "us");
     assert!(!plain.headers.contains_key("anthropic-beta"));
 
+    let bash = &plain.body["tools"][0];
+
     for (options, fields, preview) in [
         (
             json!({"thinking": "adaptive"}),
@@ -509,6 +514,27 @@ async fn each_option_goes_as_the_api_takes_it() {
         (
             json!({"thinking": "enabled", "thinking_budget": 2000}),
             json!({"thinking": {"type": "enabled", "budget_tokens": 2000}}),
+            None,
+        ),
+        // What is shown is of a thinking, which is then said to be there.
+        (
+            json!({"thinking_display": "summarized"}),
+            json!({"thinking": {"type": "adaptive", "display": "summarized"}}),
+            None,
+        ),
+        (
+            json!({"thinking": "adaptive", "thinking_display": "titles"}),
+            json!({"thinking": {"type": "adaptive", "display": "titles"}}),
+            Some("thinking-display-titles-2026-12-01"),
+        ),
+        (
+            json!({"thinking_display": "updates"}),
+            json!({"thinking": {"type": "adaptive", "display": "updates"}}),
+            Some("thinking-display-updates-2026-08-18"),
+        ),
+        (
+            json!({"thinking": "disabled", "thinking_display": "titles"}),
+            json!({"thinking": {"type": "disabled"}}),
             None,
         ),
         (
@@ -546,6 +572,25 @@ async fn each_option_goes_as_the_api_takes_it() {
             json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}),
             None,
         ),
+        (
+            json!({"web_search": true}),
+            json!({"tools": [bash, {"type": "web_search_20250305", "name": "web_search"}]}),
+            None,
+        ),
+        (
+            json!({"web_search": true, "web_fetch": true, "web_max_uses": 5,
+                "web_fetch_tokens": 9000, "web_domains": "go.dev, docs.rs",
+                "web_country": "ES"}),
+            json!({"tools": [
+                bash,
+                {"type": "web_search_20250305", "name": "web_search", "max_uses": 5,
+                    "allowed_domains": ["go.dev", "docs.rs"],
+                    "user_location": {"type": "approximate", "country": "ES"}},
+                {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 5,
+                    "max_content_tokens": 9000, "allowed_domains": ["go.dev", "docs.rs"]},
+            ]}),
+            None,
+        ),
     ] {
         params["options"] = options.clone();
 
@@ -574,7 +619,8 @@ async fn each_option_goes_as_the_api_takes_it() {
 }
 
 // The model that takes over goes on from the text alone, and the API takes
-// back nothing else of what the one that declined wrote.
+// back nothing else of what the one that declined wrote, but for the tools
+// it ran.
 #[tokio::test]
 async fn an_answer_another_model_took_over_goes_back_as_the_api_takes_it() {
     let mark = json!({"type": "fallback", "from": {"model": MODEL}, "to": {"model": "claude-b"},
@@ -594,6 +640,9 @@ async fn an_answer_another_model_took_over_goes_back_as_the_api_takes_it() {
             json!({"type": "tool_use", "id": "toolu_a", "name": "bash", "input": {}}),
             vec![],
         ),
+        served("srv_a", "web_search", "{}"),
+        (found("srv_a"), vec![]),
+        served("srv_cut", "web_search", "{\"que"),
         (mark.clone(), vec![]),
         thinking("sig-b"),
         text("look."),
@@ -607,13 +656,16 @@ async fn an_answer_another_model_took_over_goes_back_as_the_api_takes_it() {
     let answer = host.complete(params.clone()).await.unwrap();
 
     let kept = json!({"type": "thinking", "thinking": "", "signature": "sig-b"});
+    let call = json!({"type": "server_tool_use", "id": "srv_a", "name": "web_search", "input": {}});
 
     assert_eq!(
         answer["message"]["content"],
         json!([
             {"type": "text", "text": "Let me "},
-            {"type": "opaque", "data": mark},
-            {"type": "opaque", "data": kept},
+            opaque(&call),
+            opaque(&found("srv_a")),
+            opaque(&mark),
+            opaque(&kept),
             {"type": "text", "text": "look."},
         ])
     );
@@ -631,13 +683,344 @@ async fn an_answer_another_model_took_over_goes_back_as_the_api_takes_it() {
     assert_eq!(
         sent.body["messages"][1]["content"],
         json!([
-            {"type": "text", "text": "Let me "}, mark, kept, {"type": "text", "text": "look."},
+            {"type": "text", "text": "Let me "}, call, found("srv_a"), mark, kept,
+            {"type": "text", "text": "look."},
         ])
     );
     assert_eq!(
         sent.headers["anthropic-beta"],
         "server-side-fallback-2026-07-01"
     );
+}
+
+/// What the model thinks, as it comes when it is shown.
+fn thought(pieces: &[&str]) -> (Value, Vec<Value>) {
+    let deltas = pieces
+        .iter()
+        .map(|piece| json!({"type": "thinking_delta", "thinking": piece}));
+
+    (
+        json!({"type": "thinking", "thinking": "", "signature": "sig"}),
+        deltas.collect(),
+    )
+}
+
+/// The call of a tool the API runs.
+fn served(id: &str, name: &str, input: &str) -> (Value, Vec<Value>) {
+    (
+        json!({"type": "server_tool_use", "id": id, "name": name, "input": {}}),
+        vec![json!({"type": "input_json_delta", "partial_json": input})],
+    )
+}
+
+/// What a search found.
+fn found(id: &str) -> Value {
+    json!({"type": "web_search_tool_result", "tool_use_id": id, "content": [
+        {"type": "web_search_result", "url": "https://www.go.dev/dl/", "title": "Go",
+            "encrypted_content": "enc", "page_age": null}]})
+}
+
+fn opaque(data: &Value) -> Value {
+    json!({"type": "opaque", "data": data})
+}
+
+/// A conversation that goes on after `answer` with a message of `content`.
+fn after(answer: &Value, content: Value) -> Value {
+    let mut params = said(MODEL, "hi");
+
+    params["messages"].as_array_mut().unwrap().extend([
+        answer["message"].clone(),
+        json!({"role": "user", "content": content}),
+    ]);
+
+    params
+}
+
+#[tokio::test]
+async fn what_the_model_thinks_and_searches_is_told_and_goes_back() {
+    let cited = json!({"type": "web_search_result_location", "url": "https://www.go.dev/dl/",
+        "title": "Go", "encrypted_index": "idx", "cited_text": "go1.27.5"});
+
+    let blocks = [
+        thought(&["I should ", "look."]),
+        served("srv_1", "web_search", "{\"query\": \"go release\"}"),
+        (found("srv_1"), vec![]),
+        text("The latest is "),
+        (
+            json!({"type": "text", "text": "", "citations": []}),
+            vec![
+                json!({"type": "text_delta", "text": "Go 1.27.5"}),
+                json!({"type": "citations_delta", "citation": cited}),
+                json!({"type": "citations_delta", "citation": cited}),
+            ],
+        ),
+        text("."),
+    ];
+
+    let server = Server::start(move |_| events(&answered(&blocks, "end_turn"))).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = Host::start(Which::Anthropic, home.path(), KEY);
+
+    host.initialize(json!({"base_url": server.address, "web_search": true}))
+        .await
+        .unwrap();
+
+    let answer = host.complete(said(MODEL, "hi")).await.unwrap();
+
+    let read = "The latest is Go 1.27.5 ([go.dev](https://www.go.dev/dl/)).";
+
+    assert_eq!(host.thought, "I should look.\nweb search: go release\n");
+    assert_eq!(host.said.concat(), read);
+
+    let thinking = json!({"type": "thinking", "thinking": "I should look.", "signature": "sig"});
+    let call = json!({"type": "server_tool_use", "id": "srv_1", "name": "web_search",
+        "input": {"query": "go release"}});
+
+    let texts = json!([
+        {"type": "text", "text": "The latest is "},
+        {"type": "text", "text": "Go 1.27.5", "citations": [cited, cited]},
+        {"type": "text", "text": "."},
+    ]);
+
+    assert_eq!(
+        answer["message"]["content"],
+        json!([
+            opaque(&thinking),
+            opaque(&call),
+            opaque(&found("srv_1")),
+            opaque(&json!({"type": "anthropic.cited", "blocks": texts})),
+            {"type": "text", "text": read},
+        ])
+    );
+
+    // The model read the conversation twice, and both count.
+    assert_eq!(answer["usage"]["context"], (12 + 300 + 20) / 2 + 25);
+
+    // It all goes back as it came, also when it cannot search any more.
+    let mut params = after(&answer, json!([{"type": "text", "text": "thanks"}]));
+
+    params["options"] = json!({"web_search": false});
+
+    host.complete(params).await.unwrap();
+
+    assert_eq!(
+        server.last("/v1/messages").body["messages"][1]["content"],
+        json!([thinking, call, found("srv_1"), texts[0], texts[1], texts[2]])
+    );
+}
+
+// The API says what the model read each time, and the last one is what the
+// conversation takes.
+#[tokio::test]
+async fn what_a_conversation_takes_is_what_the_model_read_last() {
+    let mut told = answered(
+        &[
+            served("srv_1", "web_search", "{\"query\": \"go\"}"),
+            (found("srv_1"), vec![]),
+            text("Found."),
+        ],
+        "end_turn",
+    );
+
+    let reading = |input: u64| {
+        json!({"type": "message", "input_tokens": input,
+        "output_tokens": 10, "cache_read_input_tokens": 300, "cache_creation_input_tokens": 0})
+    };
+
+    let last = told.len() - 2;
+
+    told[last]["usage"] = json!({"input_tokens": 4100, "output_tokens": 20,
+        "cache_read_input_tokens": 600, "cache_creation_input_tokens": 0,
+        "iterations": [reading(100), reading(4000), {"type": "compaction", "input_tokens": 9}]});
+
+    let server = Server::start(move |_| events(&told)).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home).await;
+    let answer = host.complete(said(MODEL, "hi")).await.unwrap();
+
+    assert_eq!(
+        answer["usage"],
+        json!({"input": 4100, "output": 20, "cache_read": 600, "cache_write": 0,
+            "context": 4310})
+    );
+}
+
+// The API runs a call that has no result when it goes on with the answer,
+// and refuses one it does not go on with.
+#[tokio::test]
+async fn a_call_the_api_did_not_run_goes_back_only_to_be_run() {
+    let blocks = [
+        served("srv_1", "web_fetch", "{\"url\": \"https://go.dev/dl/\"}"),
+        (
+            json!({"type": "tool_use", "id": "toolu_1", "name": "bash", "input": {}}),
+            vec![],
+        ),
+    ];
+
+    let server = Server::start(move |_| events(&answered(&blocks, "tool_use"))).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home).await;
+    let mut params = said(MODEL, "hi");
+
+    params["options"] = json!({"web_fetch": true});
+
+    let answer = host.complete(params).await.unwrap();
+
+    assert_eq!(host.thought, "web page: https://go.dev/dl/\n");
+
+    let result = json!({"type": "tool_result", "id": "toolu_1", "text": "ok"});
+    let words = json!({"type": "text", "text": "wait"});
+
+    for (content, can_fetch, goes_back) in [
+        (json!([result]), true, true),
+        (json!([result]), false, false),
+        (json!([result, words]), true, false),
+    ] {
+        let mut params = after(&answer, content.clone());
+
+        params["options"] = json!({"web_fetch": can_fetch});
+
+        host.complete(params).await.unwrap();
+
+        let sent = server.last("/v1/messages").body["messages"][1]["content"].clone();
+        let kinds: Vec<&Value> = sent
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["type"])
+            .collect();
+
+        let expected: &[&str] = if goes_back {
+            &["server_tool_use", "tool_use"]
+        } else {
+            &["tool_use"]
+        };
+
+        assert_eq!(kinds, expected, "{content} {can_fetch}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_paused_goes_on() {
+    let first = [
+        served("srv_1", "web_search", "{\"query\": \"one\"}"),
+        (found("srv_1"), vec![]),
+    ];
+
+    let server = Server::start(move |sent| {
+        let is_first = sent.body["messages"].as_array().unwrap().len() == 1;
+
+        events(&if is_first {
+            answered(&first, "pause_turn")
+        } else {
+            answered(&[text("Done.")], "end_turn")
+        })
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home).await;
+    let answer = host.complete(said(MODEL, "hi")).await.unwrap();
+
+    let call = json!({"type": "server_tool_use", "id": "srv_1", "name": "web_search",
+        "input": {"query": "one"}});
+
+    assert_eq!(
+        server.last("/v1/messages").body["messages"][1],
+        json!({"role": "assistant", "content": [call, found("srv_1")]})
+    );
+
+    assert_eq!(
+        answer["message"]["content"],
+        json!([opaque(&call), opaque(&found("srv_1")), {"type": "text", "text": "Done."}])
+    );
+
+    assert_eq!(answer["stop"], "end");
+
+    // Both requests are paid, and the last says what the conversation takes.
+    assert_eq!(
+        answer["usage"],
+        json!({"input": 24, "output": 50, "cache_read": 600, "cache_write": 40,
+            "context": 357})
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_always_paused_ends() {
+    let server = Server::start(|_| events(&answered(&[text("a")], "pause_turn"))).await;
+    let home = tempfile::tempdir().unwrap();
+    let mut host = started(&server, &home).await;
+    let answer = host.complete(said(MODEL, "hi")).await.unwrap();
+
+    assert_eq!(answer["stop"], "max_tokens");
+    assert_eq!(host.said.concat(), "a".repeat(11));
+}
+
+// The newest models check that what came before a thinking is what it was,
+// which it is not once a session goes on with other tools.
+#[tokio::test]
+async fn a_thinking_the_api_does_not_take_back_is_left_out() {
+    let thinking = json!({"type": "thinking", "thinking": "", "signature": "sig"});
+
+    let server = Server::start({
+        let thinking = thinking.clone();
+
+        move |sent| {
+            let sends_it = sent.body["messages"][1]["content"][0] == thinking;
+            let binding = &sent.body["thinking"]["block_binding"]["prefix_mismatch_behavior"];
+
+            if sends_it && binding != "drop_block" {
+                return answer(
+                    400,
+                    json!({"error": {"message": "messages.1.content.0: Invalid `signature` in \
+                        `thinking` block. The block is bound to a different conversation."}}),
+                );
+            }
+
+            events(&answered(&[text("ok")], "end_turn"))
+        }
+    })
+    .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let before = json!({"message": {"role": "assistant",
+        "content": [opaque(&thinking), {"type": "text", "text": "Hello."}]}});
+
+    for (chosen, sent_thinking, preview) in [
+        (
+            "",
+            json!({"type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"}}),
+            Some("thinking-binding-controls-2026-08-01"),
+        ),
+        ("disabled", json!({"type": "disabled"}), None),
+    ] {
+        let mut host = started(&server, &home).await;
+        let asked = server.sent().len();
+        let mut params = after(&before, json!([{"type": "text", "text": "go on"}]));
+
+        params["options"] = json!({"thinking": chosen});
+
+        for _ in 0..2 {
+            host.complete(params.clone()).await.unwrap();
+        }
+
+        let sent = server.last("/v1/messages");
+
+        assert_eq!(sent.body["thinking"], sent_thinking);
+        assert_eq!(
+            sent.headers.get("anthropic-beta").map(String::as_str),
+            preview
+        );
+
+        // It is refused once, and not asked again.
+        let asked = server.sent()[asked..]
+            .iter()
+            .filter(|sent| sent.path == "/v1/messages")
+            .count();
+
+        assert_eq!(asked, 3, "{chosen}");
+    }
 }
 
 #[tokio::test]

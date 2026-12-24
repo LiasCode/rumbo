@@ -18,6 +18,7 @@ pub(crate) const COMPLETE: &str = "complete";
 pub(crate) const INVOKE: &str = "invoke";
 pub(crate) const CANCEL: &str = "cancel";
 pub(crate) const DELTA: &str = "delta";
+pub(crate) const THOUGHT: &str = "thought";
 pub(crate) const SHUTDOWN: &str = "shutdown";
 pub(crate) const ASK: &str = "ask";
 pub(crate) const CALL: &str = "call";
@@ -483,4 +484,9 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// How many tokens the conversation takes with the answer, when it is
+    /// not all of these: a request for which the model was asked several
+    /// times costs each of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
 }

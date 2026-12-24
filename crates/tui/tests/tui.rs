@@ -416,6 +416,38 @@ async fn a_run_is_shown_as_it_happens_over_the_composer() {
 }
 
 #[tokio::test]
+async fn what_the_model_thinks_is_shown_apart_from_what_it_answers() {
+    let (ended, _) = stage(async |mut host: Host, person: Person| {
+        host.hello(json!({"objective": "fix it"})).await;
+        let (run, _) = host.asked("run").await;
+        host.described(json!({})).await;
+
+        host.event(run, json!({"type": "thought", "text": "**The te"}))
+            .await;
+        person.sees("○ **The te\n").await;
+        person.sees("thinking 0s · esc to stop").await;
+
+        host.event(
+            run,
+            json!({"type": "thought", "text": "st fails**\nweb search: why\n"}),
+        )
+        .await;
+        host.event(run, json!({"type": "text", "text": "Fixed"}))
+            .await;
+        person
+            .sees("○ The test fails\n  web search: why\n\n● Fixed")
+            .await;
+        person.sees("responding 0s · esc to stop").await;
+
+        host.ended(run, "done").await;
+        host.leaves(person).await;
+    })
+    .await;
+
+    assert!(matches!(ended, Err(Error::Closed)));
+}
+
+#[tokio::test]
 async fn tool_views_change_without_sending_the_draft_or_repeating_a_call() {
     let (ended, _) = stage(async |mut host: Host, person: Person| {
         host.hello(json!({"objective": "inspect"})).await;

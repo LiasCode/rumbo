@@ -16,6 +16,7 @@ pub(crate) const COMPLETE: &str = "complete";
 pub(crate) const INVOKE: &str = "invoke";
 pub(crate) const CANCEL: &str = "cancel";
 pub(crate) const DELTA: &str = "delta";
+pub(crate) const THOUGHT: &str = "thought";
 pub(crate) const SHUTDOWN: &str = "shutdown";
 pub(crate) const ASK: &str = "ask";
 
@@ -120,6 +121,19 @@ pub struct Usage {
     pub cache_read: u64,
     #[serde(default)]
     pub cache_write: u64,
+    /// How many tokens the conversation takes with the answer, when it is
+    /// not all of these: a request for which the model was asked several
+    /// times, as one that searches where the model runs, costs each of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+}
+
+impl Usage {
+    /// How many tokens the conversation takes with the answer.
+    pub fn context(&self) -> u64 {
+        self.context
+            .unwrap_or(self.input + self.cache_read + self.cache_write + self.output)
+    }
 }
 
 /// What a function that lists the values of something answers with.
@@ -199,6 +213,8 @@ pub(crate) struct Completed {
     pub context_window: Option<u64>,
 }
 
+/// A piece of what the provider says of a request: of its answer, or of
+/// what the model thinks on the way there.
 #[derive(Deserialize)]
 pub(crate) struct Delta {
     pub id: i64,

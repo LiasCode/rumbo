@@ -333,6 +333,15 @@ impl Caller {
         self.host.send(jsonrpc::notification(wire::DELTA, &delta));
     }
 
+    /// Says a piece of what the model thinks on the way to its answer, or of
+    /// what is done for it where it runs. A provider ends each thought with
+    /// the end of a line.
+    pub fn think(&self, text: &str) {
+        let delta = wire::Delta { id: self.id, text };
+
+        self.host.send(jsonrpc::notification(wire::THOUGHT, &delta));
+    }
+
     /// Asks the person a question, which only a function can. A `secret`
     /// answer is not shown while it is typed, nor recorded anywhere.
     pub async fn ask(&self, question: &str, secret: bool) -> Result<String, Failure> {

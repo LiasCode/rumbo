@@ -158,6 +158,8 @@ impl Observer for Recorder {
 impl Listener for Recorder {
     fn report(&self, report: Report<'_>) {
         match report {
+            Report::Thought(_) => {}
+
             Report::Answered {
                 usage,
                 context_window,

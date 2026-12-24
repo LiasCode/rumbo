@@ -27,6 +27,7 @@ use crate::Place;
 use crate::config::{self, tokens};
 use crate::openai::options::{self, is_effort};
 use crate::openai::responses::Responses;
+use crate::openai::search::{self, Search};
 use issuer::Request;
 use plan::Plan;
 
@@ -89,9 +90,12 @@ struct Config {
 struct Options {
     effort: String,
     reasoning_context: String,
+    reasoning_summary: String,
     verbosity: String,
     service_tier: String,
     parallel_tools: bool,
+    #[serde(flatten)]
+    search: Search,
 }
 
 impl Default for Options {
@@ -99,9 +103,11 @@ impl Default for Options {
         Self {
             effort: String::new(),
             reasoning_context: String::new(),
+            reasoning_summary: String::new(),
             verbosity: String::new(),
             service_tier: String::new(),
             parallel_tools: true,
+            search: Search::default(),
         }
     }
 }
@@ -111,9 +117,11 @@ impl From<Options> for options::Options {
         Self {
             effort: chosen.effort,
             reasoning_context: chosen.reasoning_context,
+            reasoning_summary: chosen.reasoning_summary,
             verbosity: chosen.verbosity,
             service_tier: chosen.service_tier,
             parallel_tools: chosen.parallel_tools,
+            search: chosen.search,
             ..Self::default()
         }
     }
@@ -459,9 +467,10 @@ fn words(error: rumbo_credentials::Error) -> Failure {
 }
 
 fn choices() -> Vec<Choice> {
-    vec![
+    let own = vec![
         options::effort(),
         options::reasoning_context(),
+        options::reasoning_summary(),
         options::verbosity(),
         Choice {
             name: "service_tier",
@@ -472,7 +481,9 @@ fn choices() -> Vec<Choice> {
             ..Choice::default()
         },
         options::parallel_tools(),
-    ]
+    ];
+
+    own.into_iter().chain(search::choices()).collect()
 }
 
 fn description() -> Description {

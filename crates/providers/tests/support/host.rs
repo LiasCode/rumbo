@@ -30,6 +30,8 @@ pub struct Host {
     last: i64,
     /// What the provider said while it answered the last request.
     pub said: Vec<String>,
+    /// What it said the model thought meanwhile, all together.
+    pub thought: String,
     pub answer: Answer,
     serving: JoinHandle<()>,
 }
@@ -77,6 +79,7 @@ impl Host {
             writer,
             last: 0,
             said: Vec::new(),
+            thought: String::new(),
             answer: always(""),
             serving,
         }
@@ -86,6 +89,7 @@ impl Host {
     pub async fn send(&mut self, method: &str, params: Value) -> i64 {
         self.last += 1;
         self.said.clear();
+        self.thought.clear();
 
         let line = rumbo_jsonrpc::request(self.last, method, &params).unwrap();
 
@@ -118,6 +122,13 @@ impl Host {
 
                     self.said
                         .push(message["params"]["text"].as_str().unwrap().to_string());
+                }
+
+                Some("thought") => {
+                    assert_eq!(message["params"]["id"], id);
+
+                    self.thought
+                        .push_str(message["params"]["text"].as_str().unwrap());
                 }
 
                 Some("ask") => {

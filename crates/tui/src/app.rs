@@ -772,6 +772,7 @@ impl<'a, S: Sessions, O: Write> App<'a, S, O> {
         match event.kind.as_str() {
             wire::EVENT_TEXT if event.invoke.is_some() => self.conversation.answer(&event.text),
             wire::EVENT_TEXT => self.conversation.text(&event.text),
+            wire::EVENT_THOUGHT => self.conversation.thought(&event.text),
 
             wire::EVENT_OBJECTIVE | wire::EVENT_STEER => {
                 self.conversation.said(&event.text, &event.files);

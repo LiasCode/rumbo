@@ -47,6 +47,7 @@ impl Observer for Print {
 impl Listener for Print {
     fn report(&self, report: Report<'_>) {
         match report {
+            Report::Thought(text) => eprint!("{text}"),
             Report::Answered { usage, took, .. } => eprintln!(
                 "\n[{} tokens in, {} from the cache, {} out, {} ms]",
                 usage.input + usage.cache_write,

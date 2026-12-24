@@ -87,8 +87,8 @@ the person while it works, through a `Dialog` whoever called it gives.
 the model, the options, and the limit on an answer, is what the loop asks
 for each message. A request that failed for a passing reason is sent again
 here, after a pause, a few times. What the loop does not know of a request,
-what it cost and that it was sent again, is reported to a `Listener`, as
-the loop reports to its `Observer`.
+what it cost, what the model thought on the way, and that it was sent again,
+is reported to a `Listener`, as the loop reports to its `Observer`.
 
 ## The front ends
 

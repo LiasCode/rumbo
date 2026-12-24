@@ -19,6 +19,7 @@ const PERSON: Style = Style {
 };
 
 const BULLET: &str = "● ";
+const THOUGHT: &str = "○ ";
 const UNDER: &str = "  ";
 const RESULT: &str = "  ⎿  ";
 
@@ -32,6 +33,15 @@ enum Last {
     Notice,
     Tool,
     Block,
+}
+
+/// What the model writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Voice {
+    #[default]
+    Answer,
+    /// What it thinks on the way to that, which is shown dimmed.
+    Thought,
 }
 
 /// A tool that was called and did not return yet.
@@ -54,6 +64,7 @@ pub(crate) struct Conversation {
     markdown: Markdown,
     /// What the model wrote of the line it is writing.
     partial: String,
+    voice: Voice,
     /// Whether a text of the model is being written.
     speaking: bool,
     /// The blank lines it wrote, which are shown once something follows.
@@ -112,6 +123,20 @@ impl Conversation {
 
     /// A piece of what the model says.
     pub fn text(&mut self, piece: &str) {
+        self.write(Voice::Answer, piece);
+    }
+
+    /// A piece of what the model thinks.
+    pub fn thought(&mut self, piece: &str) {
+        self.write(Voice::Thought, piece);
+    }
+
+    fn write(&mut self, voice: Voice, piece: &str) {
+        if voice != self.voice {
+            self.end_text();
+            self.voice = voice;
+        }
+
         self.partial.push_str(piece);
 
         while let Some(end) = self.partial.find('\n') {
@@ -159,11 +184,25 @@ impl Conversation {
                 pieces.resize(apart, Piece::default());
             }
 
-            let mut first = Line::of(if start { BULLET } else { UNDER }, Style::PLAIN);
+            let bullet = match self.voice {
+                Voice::Answer => BULLET,
+                Voice::Thought => THOUGHT,
+            };
+
+            let mut first = Line::of(if start { bullet } else { UNDER }, Style::PLAIN);
             pieces.push(match block {
                 Block::Text(shown) => {
+                    let mut line = shown.line;
+
                     first.spans.extend(shown.prefix.spans);
-                    Piece::folded(first, shown.line, 0)
+
+                    if self.voice == Voice::Thought {
+                        for span in first.spans.iter_mut().chain(&mut line.spans) {
+                            span.style.dim = true;
+                        }
+                    }
+
+                    Piece::folded(first, line, 0)
                 }
                 Block::Table(table) => Piece::table(first, table),
             });
@@ -265,7 +304,10 @@ impl Conversation {
         match self.calls.as_slice() {
             [one] => format!("running {}", one.name),
             [_, _, ..] => format!("running {} tools", self.calls.len()),
-            [] if self.speaking || !self.partial.is_empty() => "responding".to_string(),
+            [] if self.speaking || !self.partial.is_empty() => match self.voice {
+                Voice::Answer => "responding".to_string(),
+                Voice::Thought => "thinking".to_string(),
+            },
             [] => "working".to_string(),
         }
     }

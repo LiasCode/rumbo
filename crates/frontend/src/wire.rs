@@ -531,6 +531,7 @@ pub(crate) const EVENT_OBJECTIVE: &str = "objective";
 pub(crate) const EVENT_STEER: &str = "steer";
 pub(crate) const EVENT_ENDED: &str = "ended";
 pub(crate) const EVENT_TEXT: &str = "text";
+pub(crate) const EVENT_THOUGHT: &str = "thought";
 pub(crate) const EVENT_TOOL_STARTED: &str = "tool_started";
 pub(crate) const EVENT_TOOL_PROGRESS: &str = "tool_progress";
 pub(crate) const EVENT_TOOL_FINISHED: &str = "tool_finished";

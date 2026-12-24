@@ -657,14 +657,19 @@ async fn it_offers_what_the_plans_take_alone() {
     let mut host = signed_in(&openai, &home).await;
     let mut request = said(MODEL, "hello");
 
-    request["options"] = json!({"reasoning_context": "current_turn", "verbosity": "low",
-        "service_tier": "priority"});
+    request["options"] = json!({"reasoning_context": "current_turn",
+        "reasoning_summary": "auto", "verbosity": "low", "service_tier": "priority",
+        "web_search": true});
 
     host.complete(request.clone()).await.unwrap();
 
     let sent = openai.asked().pop().unwrap().body;
 
-    assert_eq!(sent["reasoning"], json!({"context": "current_turn"}));
+    assert_eq!(
+        sent["reasoning"],
+        json!({"context": "current_turn", "summary": "auto"})
+    );
+    assert_eq!(sent["tools"][0]["type"], "web_search");
     assert_eq!(sent["text"], json!({"verbosity": "low"}));
     assert_eq!(sent["service_tier"], "priority");
 

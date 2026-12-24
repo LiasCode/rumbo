@@ -17,6 +17,15 @@ it. The commits hold the reasons.
     `parallel_tools`.
   - `chatgpt`: `reasoning_context`, `verbosity`, `service_tier`, whose
     `priority` is ChatGPT's Fast, and `parallel_tools`.
+- A model can search the web where it runs: set `web_search` to true in
+  `openai`, with the Responses API, `chatgpt`, or `anthropic`, which also has
+  `web_fetch` to read pages. More options say which sites, for which country,
+  and how much. The service runs the searches, may bill them, and the answer
+  links its sources.
+- What a model thinks is shown while it works, dimmed, when the provider is
+  asked for it: `reasoning_summary` in `openai` and `chatgpt`, and
+  `thinking_display` in `anthropic`. What it searches is shown too. None of
+  it is kept in the session.
 - `rumbo provider models` says what each model takes: its context and
   efforts, and when it is retired. The efforts of `openai` and `chatgpt` are
   listed to choose from.
@@ -26,6 +35,9 @@ it. The commits hold the reasons.
 - With OpenAI's own models, the system prompt is read from the cache again.
   Since GPT-6.2 every request paid for it whole. In a session from before,
   the model loses the hidden reasoning of its earlier answers once.
+- A session with a Claude model goes on when its tools changed, as when a
+  plugin was added. The newest models refused every request of it, because
+  of the thinking of before.
 - OpenAI's models are told which of their messages were comments on the way
   to an answer, which keeps them from stopping early. Tokens written to
   OpenAI's cache are counted.

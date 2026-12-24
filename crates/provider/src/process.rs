@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rumbo_core::OnText;
 use rumbo_procgroup::{Diagnostics, Piped, kill, piped};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::task::JoinHandle;
 
 use crate::connection::{Connection, Ending, GRACE};
-use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
+use crate::provider::{
+    CompleteParams, Completion, Dialog, OnPiece, Piece, Provider, ProviderError,
+};
 use crate::wire::{self, Description, Listing, WireBlock};
 
 /// A provider process, spoken to over its stdin and stdout. It answers one
@@ -97,7 +98,7 @@ impl Process {
 
         let listed: wire::Listed = self
             .connection
-            .call(wire::INVOKE, &invoke, &mut |_: &str| {}, None)
+            .call(wire::INVOKE, &invoke, &mut |_: Piece<'_>| {}, None)
             .await?;
 
         Ok(listed.values)
@@ -114,13 +115,14 @@ impl Process {
     ) -> Result<Box<RawValue>, ProviderError> {
         let invoke = wire::Invoke { name, params };
 
+        let mut said = |piece: Piece<'_>| {
+            if let Piece::Text(text) = piece {
+                dialog.say(text);
+            }
+        };
+
         self.connection
-            .call(
-                wire::INVOKE,
-                &invoke,
-                &mut |text: &str| dialog.say(text),
-                Some(dialog.clone()),
-            )
+            .call(wire::INVOKE, &invoke, &mut said, Some(dialog.clone()))
             .await
     }
 
@@ -148,11 +150,16 @@ impl Provider for Process {
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError> {
         let completed: wire::Completed = self
             .connection
-            .call(wire::COMPLETE, &wire::Complete::from(params), on_text, None)
+            .call(
+                wire::COMPLETE,
+                &wire::Complete::from(params),
+                on_piece,
+                None,
+            )
             .await?;
 
         Ok(Completion {

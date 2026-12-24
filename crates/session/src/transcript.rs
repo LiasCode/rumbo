@@ -47,8 +47,14 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// What a request that `provider` and `model` answered leaves.
+    /// What a request that `provider` and `model` answered leaves. Nothing
+    /// is expected of one for which the model was asked several times: what
+    /// it read and wrote adds all of them up.
     pub(crate) fn left(provider: &str, model: &str, usage: Usage) -> Self {
+        if usage.context.is_some() {
+            return Self::default();
+        }
+
         Self {
             provider: provider.to_string(),
             model: model.to_string(),
@@ -180,7 +186,7 @@ impl Builder {
                 self.close_pending();
                 self.pending = message.calls().map(|call| call.id.clone()).collect();
                 self.messages.push(message);
-                self.tokens = usage.input + usage.cache_read + usage.cache_write + usage.output;
+                self.tokens = usage.context();
 
                 self.cache = Cache::left(&assistant.provider, &assistant.model, usage);
 

@@ -55,7 +55,13 @@ the host sends the chosen values without knowing what they mean.
 
 **Usage.** The tokens of one request, as the provider counted them: those
 it read from its cache, those it wrote there, the rest of what was sent,
-and those of the answer.
+and those of the answer. When the model is asked several times for one
+request, it is the sum, and the conversation takes less.
+
+**Thought.** What the model thinks on the way to its answer, or what the
+service does for it meanwhile, such as a search of the web, when the
+provider tells it. It is shown while it happens, and is no part of the
+conversation.
 
 **Context window.** How many tokens the model's context holds, when the
 provider says.
@@ -67,7 +73,7 @@ is sent again after a pause, a few times.
 **Overflow.** A request that did not fit in the model's context.
 
 **Listener.** What is told the reports of the provider layer: what each
-request cost, and the requests that are sent again.
+request cost, what the model thinks, and the requests that are sent again.
 
 **Diagnostic.** A line for the person that no model wrote: what a provider
 or an extension writes to its stderr, or a notice of the loop. A front end is told it as a

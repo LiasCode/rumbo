@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use rumbo_core::OnText;
 use rumbo_procgroup::Diagnostics;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::process::Process;
-use crate::provider::{CompleteParams, Completion, Dialog, Provider, ProviderError};
+use crate::provider::{CompleteParams, Completion, Dialog, OnPiece, Provider, ProviderError};
 use crate::wire::{Description, Listing};
 
 /// A provider made of provider processes, started as requests need them. A
@@ -197,11 +196,11 @@ impl Provider for Pool {
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError> {
         let lease = self.take().await?;
 
-        lease.process().complete(params, on_text).await
+        lease.process().complete(params, on_piece).await
     }
 }
 

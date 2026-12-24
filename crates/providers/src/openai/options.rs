@@ -5,6 +5,8 @@ use rumbo_serve::wire::{Choice, Function, Kind as Type, Listed, Listing};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::search::{self, Search};
+
 /// The function that lists the efforts there are.
 pub const EFFORTS: &str = "efforts";
 
@@ -26,6 +28,7 @@ pub struct Options {
     pub effort: String,
     pub reasoning_mode: String,
     pub reasoning_context: String,
+    pub reasoning_summary: String,
     pub verbosity: String,
     pub service_tier: String,
     pub cache_ttl: String,
@@ -34,6 +37,8 @@ pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
     pub parallel_tools: bool,
+    #[serde(flatten)]
+    pub search: Search,
 }
 
 impl Default for Options {
@@ -42,12 +47,14 @@ impl Default for Options {
             effort: String::new(),
             reasoning_mode: String::new(),
             reasoning_context: String::new(),
+            reasoning_summary: String::new(),
             verbosity: String::new(),
             service_tier: String::new(),
             cache_ttl: String::new(),
             temperature: None,
             top_p: None,
             parallel_tools: true,
+            search: Search::default(),
         }
     }
 }
@@ -83,7 +90,7 @@ pub struct CacheOptions<'a> {
 }
 
 pub fn choices() -> Vec<Choice> {
-    vec![
+    let own = vec![
         effort(),
         Choice {
             name: "reasoning_mode",
@@ -95,6 +102,7 @@ pub fn choices() -> Vec<Choice> {
             ..Choice::default()
         },
         reasoning_context(),
+        reasoning_summary(),
         verbosity(),
         Choice {
             name: "service_tier",
@@ -141,7 +149,9 @@ pub fn choices() -> Vec<Choice> {
             ..Choice::default()
         },
         parallel_tools(),
-    ]
+    ];
+
+    own.into_iter().chain(search::choices()).collect()
 }
 
 /// The efforts there are depend on the model, so any is taken: the server
@@ -165,6 +175,18 @@ pub fn reasoning_context() -> Choice {
         description: "The earlier reasoning a model goes on from, with the Responses API: \
                       all_turns, all it wrote; current_turn, that of the task in progress; or \
                       auto. Empty, auto, which the model decides.",
+        ..Choice::default()
+    }
+}
+
+pub fn reasoning_summary() -> Choice {
+    Choice {
+        name: "reasoning_summary",
+        accepted: &["auto", "concise", "detailed"],
+        default: Some(json!("")),
+        description: "Shows what a reasoning model thinks while it works, as a summary, with \
+                      the Responses API: auto is the most detailed one the model has. Empty, \
+                      it is not shown.",
         ..Choice::default()
     }
 }

@@ -278,6 +278,9 @@ impl Heard {
 impl Listener for Heard {
     fn report(&self, report: Report<'_>) {
         match report {
+            // The summary is no answer to the person, nor is this.
+            Report::Thought(_) => {}
+
             Report::Answered {
                 usage,
                 context_window: window,

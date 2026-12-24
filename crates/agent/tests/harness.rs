@@ -9,10 +9,10 @@ use async_trait::async_trait;
 use rumbo_agent::{
     Change, Configuration, Error, Limits, Row, Section, Set, Settings, Source, request, serve,
 };
-use rumbo_core::{Block, CancellationToken, OnText, Stop};
+use rumbo_core::{Block, CancellationToken, Stop};
 use rumbo_provider::{
     Choice, CompleteParams, Completion, Description, Diagnostics, Dialog, Function, Listing,
-    Provider, ProviderError, Usage,
+    OnPiece, Piece, Provider, ProviderError, Usage,
 };
 use rumbo_session::{SessionError, Store};
 use serde_json::value::{RawValue, to_raw_value};
@@ -49,7 +49,7 @@ impl Provider for Canned {
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError> {
         if one_of(&self.held) {
             self.asked.notify_one();
@@ -83,7 +83,7 @@ impl Provider for Canned {
             text
         };
 
-        on_text(&text);
+        on_piece(Piece::Text(&text));
 
         Ok(Completion {
             content: vec![Block::text(text)],
@@ -93,6 +93,7 @@ impl Provider for Canned {
                 output: 5,
                 cache_read: 0,
                 cache_write: 0,
+                context: None,
             }),
             context_window: Some(200_000),
         })
@@ -182,9 +183,9 @@ impl Provider for Configured {
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError> {
-        self.provider.complete(params, on_text).await
+        self.provider.complete(params, on_piece).await
     }
 }
 
@@ -1193,6 +1194,48 @@ fn texts(events: &[Value], kind: &str) -> Vec<String> {
         .collect()
 }
 
+// A request for which the model was asked several times costs each of them,
+// and leaves a conversation no larger for it.
+#[tokio::test]
+async fn what_a_request_costs_is_not_what_the_conversation_takes() {
+    let data = tempfile::tempdir().unwrap();
+    let mut front = start(settings(data.path(), None, "small"), 0).await;
+
+    *front.provider.usage.lock().unwrap() = Some(Usage {
+        input: 1_000,
+        output: 1_000,
+        cache_read: 400_000,
+        cache_write: 60_000,
+        context: Some(50_000),
+    });
+
+    front.ask(1, "run", json!({"objective": "go"})).await;
+
+    // This one reads less than all those read together, which is no miss.
+    *front.provider.usage.lock().unwrap() = Some(Usage {
+        input: 100,
+        cache_read: 50_000,
+        ..Usage::default()
+    });
+
+    let (_, events) = front.ask(2, "run", json!({"objective": "go on"})).await;
+
+    assert!(texts(&events, "log").is_empty(), "{events:?}");
+
+    let (history, _) = front.ask(3, "history", json!({})).await;
+    let told = history["result"]["events"].as_array().unwrap();
+
+    let contexts: Vec<&Value> = told
+        .iter()
+        .filter(|event| event["type"] == "turn")
+        .map(|event| &event["context"])
+        .collect();
+
+    assert_eq!(contexts, [50_000, 50_100]);
+
+    front.close().await;
+}
+
 #[tokio::test]
 async fn a_conversation_that_fills_the_context_is_replaced_by_a_summary() {
     let data = tempfile::tempdir().unwrap();
@@ -1203,6 +1246,7 @@ async fn a_conversation_that_fills_the_context_is_replaced_by_a_summary() {
         output: 1_000,
         cache_read: 100_000,
         cache_write: 60_000,
+        context: None,
     });
 
     front.ask(1, "run", json!({"objective": "go"})).await;

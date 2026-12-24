@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 448" width="1000" height="448" role="img" aria-labelledby="title desc">
   <title id="title">The lifecycle of a provider</title>
-  <desc id="desc">The host sends initialize, and the provider answers with a result. Then for each complete request, such as id 2, the provider sends zero or more delta notifications and then the result. More completes follow. Finally the host sends shutdown, the provider answers with a result, and then exits.</desc>
+  <desc id="desc">The host sends initialize, and the provider answers with a result. Then for each complete request, such as id 2, the provider sends zero or more delta and thought notifications and then the result. More completes follow. Finally the host sends shutdown, the provider answers with a result, and then exits.</desc>
   <style>
     text { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -59,7 +59,7 @@
   <line class="wire" x1="202" y1="184" x2="638" y2="184" marker-end="url(#arrow)"/>
   <text class="step mono" x="420" y="176" text-anchor="middle">complete (id 2)</text>
   <line class="wire notify" x1="638" y1="224" x2="202" y2="224" marker-end="url(#arrow)"/>
-  <text class="step mono" x="420" y="216" text-anchor="middle">delta (notification)</text>
+  <text class="step mono" x="420" y="216" text-anchor="middle">delta, thought (notifications)</text>
   <text class="small" x="664" y="228">zero or more</text>
   <line class="wire" x1="638" y1="264" x2="202" y2="264" marker-end="url(#arrow)"/>
   <text class="step mono" x="420" y="256" text-anchor="middle">result</text>

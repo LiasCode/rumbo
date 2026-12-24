@@ -329,6 +329,7 @@ async fn a_run_tells_what_it_does_in_events_and_is_answered_when_it_ends() {
                 ..ToolResult::default()
             };
 
+            run.report(Report::Thought("Files first."));
             run.event(Event::Text("Let me look"));
             run.attach("4cf0261c");
             run.event(Event::ToolStarted(&call));
@@ -353,6 +354,7 @@ async fn a_run_tells_what_it_does_in_events_and_is_answered_when_it_ends() {
                     output: 5,
                     cache_read: 100,
                     cache_write: 20,
+                    context: None,
                 },
                 context_window: Some(200_000),
                 took: Duration::ZERO,
@@ -384,6 +386,7 @@ async fn a_run_tells_what_it_does_in_events_and_is_answered_when_it_ends() {
     assert_eq!(
         events,
         [
+            json!({"type": "thought", "run": 7, "text": "Files first."}),
             json!({"type": "text", "run": 7, "text": "Let me look"}),
             json!({"type": "tool_started", "run": 7, "session": "4cf0261c", "name": "read", "args": {"path": "a.txt"}}),
             json!({"type": "tool_started", "run": 7, "session": "4cf0261c", "name": "read", "args": "{\"path\": "}),

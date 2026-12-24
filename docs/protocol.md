@@ -23,7 +23,7 @@ conversation that fills the context.
 
 ## Lifecycle
 
-![The host sends initialize and the provider answers; for each complete, the provider sends zero or more delta notifications, then the result; more completes follow, until the host sends shutdown, the provider answers, and exits.](provider-lifecycle.svg)
+![The host sends initialize and the provider answers; for each complete, the provider sends zero or more delta and thought notifications, then the result; more completes follow, until the host sends shutdown, the provider answers, and exits.](provider-lifecycle.svg)
 
 ## Methods
 
@@ -92,6 +92,13 @@ provider's cache, `cache_write` how much of it was written there, and
 `input` the rest. The host expects the next request to read at least the
 two together, and tells the person when it reads less.
 
+These counts are what the request cost. When the service asks the model
+several times for one request, as when it runs a tool of its own in the
+middle, they are the sum, and the conversation takes less than that:
+`context` then says how many tokens it takes with the answer, exactly or
+about. It is optional, and without it the conversation takes the sum of the
+counts.
+
 `stop` is one of:
 
 | Value | Meaning |
@@ -143,6 +150,19 @@ Visible text of the running request `id`, for display. Optional. For a
 `complete` it is a piece of the answer, and the result is the authoritative
 message. For an `invoke` it is something the function says to the person,
 shown as it arrives.
+
+### `thought` (notification, provider to host)
+
+```json
+{"jsonrpc":"2.0","method":"thought","params":{"id":2,"text":"The test reads the wrong file.\n"}}
+```
+
+A piece of what the model thinks on the way to its answer, or of what the
+service does for it meanwhile, such as a search of the web, for the running
+`complete` with this `id`. Optional, and only for display: it is no part of
+the answer, and the host does not keep it. What the model needs back of its
+reasoning goes in an [`opaque`](#content-blocks) block. A provider ends each
+thought with the end of a line, so the next one starts its own.
 
 ### `ask` (request, provider to host)
 

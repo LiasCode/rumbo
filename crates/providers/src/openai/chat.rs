@@ -137,6 +137,8 @@ pub async fn complete(
     for (name, is_chosen) in [
         ("reasoning_mode", !options.reasoning_mode.is_empty()),
         ("reasoning_context", !options.reasoning_context.is_empty()),
+        ("reasoning_summary", !options.reasoning_summary.is_empty()),
+        ("web_search", options.search.web_search),
     ] {
         if is_chosen {
             return Err(Failure::new(format!(
@@ -385,6 +387,7 @@ impl Answer {
                 output: tokens.completion_tokens.unwrap_or_default(),
                 cache_read: read,
                 cache_write: written,
+                context: None,
             };
         }
 

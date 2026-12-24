@@ -235,6 +235,12 @@ impl Asker for Run {
 impl Listener for Run {
     fn report(&self, report: Report<'_>) {
         match report {
+            Report::Thought(text) => self.send(wire::Event {
+                kind: wire::EVENT_THOUGHT,
+                text: Some(text),
+                ..wire::Event::default()
+            }),
+
             Report::Answered {
                 usage,
                 context_window,
@@ -242,7 +248,7 @@ impl Listener for Run {
             } => self.send(wire::Event {
                 kind: wire::EVENT_TURN,
                 usage: Some(usage),
-                context: Some(usage.input + usage.cache_read + usage.cache_write + usage.output),
+                context: Some(usage.context()),
                 window: context_window,
                 ..wire::Event::default()
             }),

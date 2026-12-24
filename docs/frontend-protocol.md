@@ -429,6 +429,7 @@ selects the other fields:
 |---|---|---|
 | `context` | `sections` | Ambient context sent to the model, by section name. |
 | `text` | `text` | A piece of the model's visible answer, in order. With `invoke` instead of `run`, something a function of a provider or of an extension says while it works. |
+| `thought` | `text` | A piece of what the model thinks on the way to its answer, or of what is done for it where it runs, such as a search of the web, when the provider says. Not part of the answer, not kept, and not in a history. |
 | `tool_started` | `name`, `args` | The agent calls a tool. |
 | `tool_progress` | `name`, `text` | What a call in progress says it is doing, when its tool says. Not kept, and not in a history. |
 | `tool_finished` | `name`, `result`, `failed` | The call ended; `result` is what the model receives. |

@@ -6,6 +6,7 @@
 mod chat;
 pub mod options;
 pub mod responses;
+pub mod search;
 
 use async_trait::async_trait;
 use reqwest::{Response, StatusCode};

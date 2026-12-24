@@ -118,7 +118,7 @@ impl History {
 
                 self.told.push(Told::Turn {
                     usage,
-                    context: usage.input + usage.cache_read + usage.cache_write + usage.output,
+                    context: usage.context(),
                     window: assistant.window,
                 });
 

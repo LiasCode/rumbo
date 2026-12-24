@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rumbo_core::{Block, Message, Model, OnText, Request, Role, Stop, ToolDef};
+use rumbo_core::{Block, Message, Model, Request, Role, Stop, ToolDef};
 use rumbo_provider::{
-    CompleteParams, Completion, Listener, Provider, ProviderError, ProviderModel, RETRY_WAITS,
-    Report, Usage,
+    CompleteParams, Completion, Listener, OnPiece, Piece, Provider, ProviderError, ProviderModel,
+    RETRY_WAITS, Report, Usage,
 };
 use serde_json::{Value, json};
 
@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 struct Script {
     answers: Mutex<VecDeque<Result<Completion, ProviderError>>>,
     asked: Mutex<Vec<String>>,
-    /// Whether it tells the text of an answer as it is written.
+    /// Whether it tells the text of an answer as it is written. One that
+    /// does not still says what the model thinks.
     streams: bool,
 }
 
@@ -43,7 +44,7 @@ impl Provider for Script {
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError> {
         self.asked.lock().unwrap().push(format!(
             "{} {} {} {:?} {:?} {}",
@@ -57,12 +58,16 @@ impl Provider for Script {
 
         let answer = self.answers.lock().unwrap().pop_front().unwrap();
 
+        if !self.streams {
+            on_piece(Piece::Thought("hm"));
+        }
+
         if let Ok(completion) = &answer
             && self.streams
         {
             for block in &completion.content {
                 if let Block::Text { text, .. } = block {
-                    on_text(text);
+                    on_piece(Piece::Text(text));
                 }
             }
         }
@@ -78,6 +83,7 @@ struct Reports(Mutex<Vec<String>>);
 impl Listener for Reports {
     fn report(&self, report: Report<'_>) {
         let line = match report {
+            Report::Thought(text) => format!("thought: {text}"),
             Report::Answered {
                 usage,
                 context_window,
@@ -227,9 +233,18 @@ async fn a_request_that_cannot_succeed_later_is_not_sent_again() {
 
 #[tokio::test]
 async fn an_answer_is_told_before_it_is_reported_however_the_provider_tells_it() {
-    for provider in [
-        Script::new(vec![said("Hello.")]),
-        Script::silent(vec![said("Hello.")]),
+    let told = [
+        "text: Hello.",
+        "answered: 10 in, 2 out, window Some(200000)",
+    ];
+
+    // What is thought is no text of the answer, which is still to be told.
+    for (provider, expected) in [
+        (Script::new(vec![said("Hello.")]), told.to_vec()),
+        (
+            Script::silent(vec![said("Hello.")]),
+            [&["thought: hm"], &told[..]].concat(),
+        ),
     ] {
         let reports = Arc::new(Reports::default());
         let model = model_of(provider, reports.clone());
@@ -255,12 +270,6 @@ async fn an_answer_is_told_before_it_is_reported_however_the_provider_tells_it()
             .await
             .unwrap();
 
-        assert_eq!(
-            *reports.0.lock().unwrap(),
-            [
-                "text: Hello.",
-                "answered: 10 in, 2 out, window Some(200000)"
-            ]
-        );
+        assert_eq!(*reports.0.lock().unwrap(), expected);
     }
 }

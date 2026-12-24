@@ -290,6 +290,7 @@ pub struct Event {
 }
 
 pub const EVENT_TEXT: &str = "text";
+pub const EVENT_THOUGHT: &str = "thought";
 pub const EVENT_CONTEXT: &str = "context";
 pub const EVENT_TOOL_STARTED: &str = "tool_started";
 pub const EVENT_TOOL_PROGRESS: &str = "tool_progress";

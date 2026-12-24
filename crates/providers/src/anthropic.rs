@@ -4,11 +4,11 @@ mod answer;
 mod options;
 mod request;
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use reqwest::StatusCode;
+use reqwest::{Response, StatusCode};
 use rumbo_http::{self as http, Events};
 use rumbo_serve::wire::{Choice, Complete, Completed, Description, Function, Listed, Listing};
 use rumbo_serve::{Caller, Failure, Hello, Provider};
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::Place;
 use crate::config::{self, tokens};
 use crate::server::{self, Kind, Server};
-use answer::Answer;
+use answer::{Answer, joined};
 use options::{EFFORTS, Options, THINKINGS};
 
 const NAME: &str = "anthropic";
@@ -31,6 +31,13 @@ const VERSION: (&str, &str) = ("anthropic-version", "2026-10-21");
 
 const MESSAGES: &str = "/v1/messages";
 const MODELS: &str = "/v1/models";
+
+/// How many times an answer that is paused goes on.
+const MOST_PAUSES: usize = 10;
+
+/// What the API says when something came before a thinking that is not what
+/// the model thought about. Nothing but its words tells this failure.
+const CHANGED: &str = "bound to a different conversation";
 
 /// Its configuration. A key is never part of it.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -51,6 +58,9 @@ pub struct Anthropic {
     /// How many tokens the context of each model asked about holds, when
     /// the API says it.
     windows: Mutex<HashMap<String, Option<u64>>>,
+    /// The models that did not take the thinking of a conversation back,
+    /// which are asked to do without it from then on.
+    forgetting: Mutex<HashSet<String>>,
 }
 
 impl Anthropic {
@@ -82,6 +92,7 @@ impl Anthropic {
             server: Server::new(place, NAME, &address, kind)?,
             config,
             windows: Mutex::default(),
+            forgetting: Mutex::default(),
         };
 
         Ok((provider, hello))
@@ -143,29 +154,38 @@ impl Anthropic {
         window
     }
 
-    fn windows(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<u64>>> {
+    fn windows(&self) -> MutexGuard<'_, HashMap<String, Option<u64>>> {
         self.windows.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-#[async_trait]
-impl Provider for Anthropic {
-    async fn complete(&self, params: Complete, caller: &Caller) -> Result<Completed, Failure> {
-        let options = config::options(
-            &self.config.options,
-            params.options.as_ref(),
-            &options::choices(),
-        )?;
+    fn forgetting(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.forgetting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
-        let request = request::of(&params, &options, &self.config.inference_geo)?;
-        let previews = request.previews().map(|names| ("anthropic-beta", names));
+    /// Asks for the answer to a conversation, and reads what the API says
+    /// of it at once.
+    async fn answer(
+        &self,
+        params: &Complete,
+        options: &Options,
+        caller: &Caller,
+    ) -> Result<Answer, Failure> {
+        let mut response = self.ask(params, options).await;
 
-        let response = self
-            .server
-            .post(MESSAGES, http::written(&request)?, previews.as_slice())
-            .await?;
+        // The tools or the instructions are not those the model thought
+        // with, as when a session goes on with one more tool. The newest
+        // models refuse the whole request for it.
+        if let Err(failure) = &response
+            && failure.to_string().contains(CHANGED)
+        {
+            self.forgetting().insert(params.model.clone());
 
-        let mut events = Events::new(response);
+            response = self.ask(params, options).await;
+        }
+
+        let mut events = Events::new(response?);
         let mut answer = Answer::default();
 
         while !answer.is_whole() {
@@ -176,9 +196,52 @@ impl Provider for Anthropic {
             answer.take(&data, caller)?;
         }
 
+        Ok(answer)
+    }
+
+    async fn ask(&self, params: &Complete, options: &Options) -> Result<Response, Failure> {
+        let forgets = self.forgetting().contains(&params.model);
+        let request = request::of(params, options, &self.config.inference_geo, forgets)?;
+        let previews = request.previews().map(|names| ("anthropic-beta", names));
+
+        self.server
+            .post(MESSAGES, http::written(&request)?, previews.as_slice())
+            .await
+    }
+}
+
+#[async_trait]
+impl Provider for Anthropic {
+    async fn complete(&self, mut params: Complete, caller: &Caller) -> Result<Completed, Failure> {
+        let options = config::options(
+            &self.config.options,
+            params.options.as_ref(),
+            &options::choices(),
+        )?;
+
+        let mut answer = self.answer(&params, &options, caller).await?;
+        let mut is_paused = answer.is_paused();
+        let mut completed = answer.completed();
+
+        // The API rests after running many tools, and goes on when it has
+        // back what it said until then.
+        for _ in 0..MOST_PAUSES {
+            if !is_paused {
+                break;
+            }
+
+            params.messages.push(completed.message.clone());
+
+            answer = self.answer(&params, &options, caller).await?;
+            is_paused = answer.is_paused();
+            completed = joined(completed, answer.completed());
+
+            params.messages.pop();
+        }
+
         Ok(Completed {
             context_window: self.window(&params.model).await,
-            ..answer.completed()
+            ..completed
         })
     }
 

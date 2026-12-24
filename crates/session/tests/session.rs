@@ -101,6 +101,7 @@ impl Model for Canned {
                 output: 5,
                 cache_read: 100,
                 cache_write: 20,
+                context: None,
             },
             context_window: Some(200_000),
             took: Duration::from_millis(40),
@@ -747,6 +748,7 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
         output: 5,
         cache_read: 100,
         cache_write: 20,
+        context: None,
     };
 
     assert_eq!(
@@ -789,6 +791,7 @@ async fn a_history_tells_a_session_as_its_runs_told_it() {
                 output: 10,
                 cache_read: 200,
                 cache_write: 40,
+                context: None,
             }
         }
     );

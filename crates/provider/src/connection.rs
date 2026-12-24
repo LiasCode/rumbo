@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rumbo_core::OnText;
 use rumbo_jsonrpc::{self as jsonrpc, Incoming};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::provider::{Dialog, ProviderError};
+use crate::provider::{Dialog, OnPiece, Piece, ProviderError};
 use crate::wire::{self, Description};
 
 /// How long a provider gets to answer after a cancel or a shutdown.
@@ -69,6 +68,8 @@ struct Question {
 enum Reply {
     /// Text the provider said while it worked.
     Text(String),
+    /// What the model thought meanwhile.
+    Thought(String),
     Question(Question),
     /// The answer, after which nothing else comes.
     Done(Result<Box<RawValue>, ProviderError>),
@@ -114,14 +115,14 @@ impl Connection {
         self.over.load(Ordering::Acquire)
     }
 
-    /// Sends a request and waits for its answer. `on_text` is told what the
+    /// Sends a request and waits for its answer. `on_piece` is told what the
     /// provider says meanwhile, and what it asks goes to `dialog`; without
     /// one it is declined. Dropping the future cancels the request.
     pub async fn call<P, T>(
         &self,
         method: &'static str,
         params: &P,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
         dialog: Option<Arc<dyn Dialog>>,
     ) -> Result<T, ProviderError>
     where
@@ -151,7 +152,8 @@ impl Connection {
 
         loop {
             match answers.recv().await {
-                Some(Reply::Text(text)) => on_text(&text),
+                Some(Reply::Text(text)) => on_piece(Piece::Text(&text)),
+                Some(Reply::Thought(text)) => on_piece(Piece::Thought(&text)),
 
                 Some(Reply::Question(question)) => {
                     if let Some(dialog) = dialog.clone() {
@@ -219,7 +221,7 @@ where
         let answer = loop {
             match answers.try_recv() {
                 Ok(Reply::Done(result)) => break result?,
-                Ok(Reply::Text(_) | Reply::Question(_)) => {}
+                Ok(Reply::Text(_) | Reply::Thought(_) | Reply::Question(_)) => {}
                 Err(_) => return Err(gone()),
             }
         };
@@ -364,6 +366,12 @@ where
                         Some(wire::DELTA) => {
                             if let Some(delta) = message.params::<wire::Delta>() && delta.id == id {
                                 let _ = call.replies.send(Reply::Text(delta.text));
+                            }
+                        }
+
+                        Some(wire::THOUGHT) => {
+                            if let Some(delta) = message.params::<wire::Delta>() && delta.id == id {
+                                let _ = call.replies.send(Reply::Thought(delta.text));
                             }
                         }
 
@@ -567,7 +575,12 @@ mod tests {
                 .call(
                     wire::COMPLETE,
                     &json!({"model": "any"}),
-                    &mut |text: &str| told.push(text.to_string()),
+                    &mut |piece: Piece<'_>| {
+                        told.push(match piece {
+                            Piece::Text(text) => text.to_string(),
+                            Piece::Thought(text) => format!("({text})"),
+                        });
+                    },
                     None,
                 )
                 .await;
@@ -642,6 +655,10 @@ mod tests {
         );
 
         peer.write("a stray print, which is not a message").await;
+        peer.send(
+            json!({"jsonrpc": "2.0", "method": "thought", "params": {"id": 2, "text": "hm"}}),
+        )
+        .await;
         peer.send(json!({"jsonrpc": "2.0", "method": "delta", "params": {"id": 2, "text": "Hel"}}))
             .await;
         peer.send(
@@ -656,7 +673,7 @@ mod tests {
         let (answer, told) = asking.await.unwrap();
 
         assert_eq!(answer, Ok(json!({"stop": "end"})));
-        assert_eq!(told, ["Hel", "lo"]);
+        assert_eq!(told, ["(hm)", "Hel", "lo"]);
     }
 
     #[tokio::test]
@@ -797,7 +814,11 @@ mod tests {
                 .call(
                     wire::INVOKE,
                     &json!({"name": "login"}),
-                    &mut |text: &str| says.say(text),
+                    &mut |piece: Piece<'_>| {
+                        if let Piece::Text(text) = piece {
+                            says.say(text);
+                        }
+                    },
                     Some(dialog),
                 )
                 .await;

@@ -6,12 +6,22 @@ use rumbo_serve::wire::{Choice, Kind as Type};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::web::{self, Reach};
+
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// The thinking that is as much as the model sees fit, which is what most do
+/// when nothing is chosen.
+pub const ADAPTIVE: &str = "adaptive";
 
 /// The thinking that takes a budget.
 pub const ENABLED: &str = "enabled";
 
-pub const THINKINGS: &[&str] = &["adaptive", "between_tools", "disabled", ENABLED];
+pub const THINKINGS: &[&str] = &[ADAPTIVE, "between_tools", "disabled", ENABLED];
+
+/// The ways to show the thinking that are in preview.
+pub const UPDATES: &str = "updates";
+pub const TITLES: &str = "titles";
 
 /// The options of a request. The API decides on each that is empty.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +31,7 @@ pub struct Options {
     pub thinking: String,
     /// The tokens to think with, when the thinking takes a budget.
     pub thinking_budget: u32,
+    pub thinking_display: String,
     pub speed: String,
     /// The models that answer in place of one that declines.
     pub fallback: String,
@@ -28,6 +39,14 @@ pub struct Options {
     pub cache_ttl: String,
     pub service_tier: String,
     pub parallel_tools: bool,
+    pub web_search: bool,
+    pub web_fetch: bool,
+    /// How many times an answer can use each of those. 0 is no limit.
+    pub web_max_uses: u32,
+    /// How many tokens of a page the model reads. 0 is no limit.
+    pub web_fetch_tokens: u32,
+    #[serde(flatten)]
+    pub reach: Reach,
 }
 
 impl Default for Options {
@@ -36,18 +55,24 @@ impl Default for Options {
             effort: String::new(),
             thinking: String::new(),
             thinking_budget: 0,
+            thinking_display: String::new(),
             speed: String::new(),
             fallback: String::new(),
             task_budget: 0,
             cache_ttl: String::new(),
             service_tier: String::new(),
             parallel_tools: true,
+            web_search: false,
+            web_fetch: false,
+            web_max_uses: 0,
+            web_fetch_tokens: 0,
+            reach: Reach::default(),
         }
     }
 }
 
 pub fn choices() -> Vec<Choice> {
-    vec![
+    let own = vec![
         Choice {
             name: "effort",
             accepted: EFFORTS,
@@ -73,6 +98,16 @@ pub fn choices() -> Vec<Choice> {
             default: Some(json!(0)),
             description: "How many tokens the model can think with when thinking is enabled: \
                           1024 or more, and fewer than an answer can have",
+            ..Choice::default()
+        },
+        Choice {
+            name: "thinking_display",
+            accepted: &["summarized", UPDATES, TITLES, "omitted"],
+            default: Some(json!("")),
+            description: "Shows what the model thinks while it works: summarized; updates, \
+                          its notes on the way from one tool to the next; titles, a line for \
+                          each thing it goes through; or omitted, nothing. Empty, the model's \
+                          own default applies: the newest show nothing.",
             ..Choice::default()
         },
         Choice {
@@ -123,5 +158,38 @@ pub fn choices() -> Vec<Choice> {
             description: "Whether the model can call several tools at once",
             ..Choice::default()
         },
-    ]
+        Choice {
+            name: "web_search",
+            kind: Type::Boolean,
+            default: Some(json!(false)),
+            description: "Whether the model can search the web. Anthropic runs the searches, \
+                          and bills them as its prices say.",
+            ..Choice::default()
+        },
+        Choice {
+            name: "web_fetch",
+            kind: Type::Boolean,
+            default: Some(json!(false)),
+            description: "Whether the model can read the pages whose address is in the \
+                          conversation, or was in a search. Anthropic brings them.",
+            ..Choice::default()
+        },
+        Choice {
+            name: "web_max_uses",
+            kind: Type::Number,
+            default: Some(json!(0)),
+            description: "How many times an answer can search the web, and how many pages it \
+                          can read. 0, no limit.",
+            ..Choice::default()
+        },
+        Choice {
+            name: "web_fetch_tokens",
+            kind: Type::Number,
+            default: Some(json!(0)),
+            description: "How many tokens of each page the model reads at most. 0, no limit.",
+            ..Choice::default()
+        },
+    ];
+
+    own.into_iter().chain(web::choices()).collect()
 }

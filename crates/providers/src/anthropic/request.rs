@@ -6,8 +6,9 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
-use super::options::{ENABLED, Options};
+use super::options::{ADAPTIVE, ENABLED, Options, TITLES, UPDATES};
 use crate::config::is_zero;
+use crate::web::{Domains, Location};
 
 /// The limit on the length of an answer when the host gives none. An
 /// answer that is streamed cannot time out, so it leaves room to think and
@@ -18,10 +19,27 @@ const MAX_TOKENS: u32 = 64_000;
 /// answer.
 pub const FALLBACK: &str = "fallback";
 
+/// The type of the opaque data that holds a text with what it cites, as the
+/// API gave it. The text after it is the same one, for whoever reads it.
+pub const CITED: &str = "anthropic.cited";
+
+/// The type of the block that calls a tool the API runs itself, and those
+/// of what each tool found.
+pub const SERVED: &str = "server_tool_use";
+pub const SEARCHED: &str = "web_search_tool_result";
+pub const FETCHED: &str = "web_fetch_tool_result";
+
+/// The names of the tools the API runs.
+pub const WEB_SEARCH: &str = "web_search";
+pub const WEB_FETCH: &str = "web_fetch";
+
 /// The names of what the API has in preview, for a request that uses it.
 const FALLBACK_PREVIEW: &str = "server-side-fallback-2026-07-01";
 const FAST_PREVIEW: &str = "fast-mode-2026-02-01";
 const TASK_BUDGET_PREVIEW: &str = "task-budgets-2026-03-13";
+const UPDATES_PREVIEW: &str = "thinking-display-updates-2026-08-18";
+const TITLES_PREVIEW: &str = "thinking-display-titles-2026-12-01";
+const BINDING_PREVIEW: &str = "thinking-binding-controls-2026-08-01";
 
 /// A request of the Messages API.
 #[derive(Serialize)]
@@ -88,6 +106,24 @@ struct Thinking<'a> {
     kind: &'a str,
     #[serde(skip_serializing_if = "is_zero")]
     budget_tokens: u32,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    display: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_binding: Option<Binding>,
+}
+
+impl Thinking<'_> {
+    /// Whether it says what to do with the thinking that is not taken.
+    fn is_bound(&self) -> bool {
+        self.block_binding.is_some()
+    }
+}
+
+/// What the API does with a thinking of before when what came before it
+/// changed since.
+#[derive(Serialize)]
+struct Binding {
+    prefix_mismatch_behavior: &'static str,
 }
 
 /// The models that answer in place of one that declines.
@@ -111,13 +147,37 @@ enum ToolChoice {
 }
 
 #[derive(Serialize)]
-struct Tool<'a> {
+#[serde(untagged)]
+enum Tool<'a> {
+    /// One the host runs.
+    Own(OwnTool<'a>),
+    /// One the API runs.
+    Served(ServedTool<'a>),
+}
+
+#[derive(Serialize)]
+struct OwnTool<'a> {
     name: &'a str,
     description: &'a str,
     input_schema: Map<String, Value>,
     /// Long arguments, such as what a file will hold, come as they are
     /// written. The API does not check them then, and the host does.
     eager_input_streaming: bool,
+}
+
+#[derive(Serialize)]
+struct ServedTool<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: &'static str,
+    #[serde(skip_serializing_if = "is_zero")]
+    max_uses: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    max_content_tokens: u32,
+    #[serde(flatten)]
+    domains: Domains<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_location: Option<Location<'a>>,
 }
 
 #[derive(Serialize)]
@@ -158,13 +218,34 @@ enum Source<'a> {
 }
 
 /// The request that asks for the answer to a conversation, processed in the
-/// region `geo` when there is one.
+/// region `geo` when there is one. When it `forgets`, the thinking of before
+/// that the API does not take any more is left out.
 pub fn of<'a>(
     params: &'a Complete,
     options: &'a Options,
     geo: &'a str,
+    forgets: bool,
 ) -> Result<Request<'a>, Failure> {
-    let calls_one = !options.parallel_tools && !params.tools.is_empty();
+    let tools: Vec<Tool> = params
+        .tools
+        .iter()
+        .map(|tool| Tool::Own(own(tool)))
+        .chain(served(options).map(Tool::Served))
+        .collect();
+
+    let calls_one = !options.parallel_tools && !tools.is_empty();
+    let thinking = thinking(options, forgets)?;
+    let mut messages = messages(&params.messages, options);
+
+    // The API leaves out what it does not take, but only when the thinking
+    // is adaptive. Otherwise all of it is left out here.
+    if forgets && !thinking.as_ref().is_some_and(Thinking::is_bound) {
+        for message in &mut messages {
+            message.content.retain(|part| !part.is_thinking());
+        }
+    }
+
+    messages.retain(|message| !message.content.is_empty());
 
     Ok(Request {
         model: &params.model,
@@ -179,7 +260,7 @@ pub fn of<'a>(
                 total: options.task_budget,
             }),
         },
-        thinking: thinking(options)?,
+        thinking,
         speed: &options.speed,
         fallbacks: fallbacks(&options.fallback),
         service_tier: &options.service_tier,
@@ -187,8 +268,8 @@ pub fn of<'a>(
         tool_choice: calls_one.then_some(ToolChoice::Auto {
             disable_parallel_tool_use: true,
         }),
-        tools: params.tools.iter().map(tool).collect(),
-        messages: params.messages.iter().map(sent).collect(),
+        tools,
+        messages,
         stream: true,
     })
 }
@@ -199,12 +280,14 @@ impl Request<'_> {
     pub fn previews(&self) -> Option<String> {
         // The mark another model left is taken back only with the preview,
         // also when none can take over any more.
-        let fell_back = self.messages.iter().any(|message| {
-            message
-                .content
-                .iter()
-                .any(|part| matches!(part, Part::Kept(block) if block["type"] == FALLBACK))
-        });
+        let fell_back = self
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|part| part.is_kept_as(&[FALLBACK]));
+
+        let thinking = self.thinking.as_ref();
+        let display = thinking.map_or("", |thinking| thinking.display);
 
         let previews: Vec<&str> = [
             (self.fallbacks.is_some() || fell_back, FALLBACK_PREVIEW),
@@ -213,6 +296,9 @@ impl Request<'_> {
                 self.output_config.task_budget.is_some(),
                 TASK_BUDGET_PREVIEW,
             ),
+            (display == UPDATES, UPDATES_PREVIEW),
+            (display == TITLES, TITLES_PREVIEW),
+            (thinking.is_some_and(Thinking::is_bound), BINDING_PREVIEW),
         ]
         .into_iter()
         .filter_map(|(is_used, name)| is_used.then_some(name))
@@ -222,12 +308,33 @@ impl Request<'_> {
     }
 }
 
-fn thinking(options: &Options) -> Result<Option<Thinking<'_>>, Failure> {
-    let kind = options.thinking.as_str();
+impl Part<'_> {
+    /// Whether it is what the API gave to have back, of one of the types
+    /// `kinds`.
+    fn is_kept_as(&self, kinds: &[&str]) -> bool {
+        let Self::Kept(block) = self else {
+            return false;
+        };
 
-    if kind.is_empty() {
-        return Ok(None);
+        block
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kinds.contains(&kind))
     }
+
+    fn is_thinking(&self) -> bool {
+        self.is_kept_as(&["thinking", "redacted_thinking"])
+    }
+}
+
+fn thinking(options: &Options, forgets: bool) -> Result<Option<Thinking<'_>>, Failure> {
+    let display = options.thinking_display.as_str();
+
+    let kind = match options.thinking.as_str() {
+        "" if display.is_empty() && !forgets => return Ok(None),
+        "" => ADAPTIVE,
+        chosen => chosen,
+    };
 
     let takes_budget = kind == ENABLED;
 
@@ -245,6 +352,15 @@ fn thinking(options: &Options) -> Result<Option<Thinking<'_>>, Failure> {
         } else {
             0
         },
+        // The other kinds have nothing to show.
+        display: if kind == ADAPTIVE || takes_budget {
+            display
+        } else {
+            ""
+        },
+        block_binding: (forgets && kind == ADAPTIVE).then_some(Binding {
+            prefix_mismatch_behavior: "drop_block",
+        }),
     }))
 }
 
@@ -263,16 +379,42 @@ fn fallbacks(chosen: &str) -> Option<Fallbacks<'_>> {
     }
 }
 
+/// The tools the API runs that were chosen. They are of the versions that
+/// bring what they find as it is: the later ones run code of the model's to
+/// sift it, in a container that each request would have to name.
+fn served(options: &Options) -> impl Iterator<Item = ServedTool<'_>> {
+    let tool = |kind, name| ServedTool {
+        kind,
+        name,
+        max_uses: options.web_max_uses,
+        max_content_tokens: 0,
+        domains: options.reach.domains(),
+        user_location: None,
+    };
+
+    let search = options.web_search.then(|| ServedTool {
+        user_location: (!options.reach.web_country.is_empty()).then(|| options.reach.location()),
+        ..tool("web_search_20250305", WEB_SEARCH)
+    });
+
+    let fetch = options.web_fetch.then(|| ServedTool {
+        max_content_tokens: options.web_fetch_tokens,
+        ..tool("web_fetch_20250910", WEB_FETCH)
+    });
+
+    search.into_iter().chain(fetch)
+}
+
 /// A tool as the API takes it. Its schema goes whole, so that what its
 /// author wrote besides the arguments reaches the model too, but for the
 /// dialect it names, since the API has one of its own.
-fn tool(tool: &wire::Tool) -> Tool<'_> {
+fn own(tool: &wire::Tool) -> OwnTool<'_> {
     let mut schema = tool.schema.as_object().cloned().unwrap_or_default();
 
     schema.shift_remove("$schema");
     schema.insert("type".to_string(), "object".into());
 
-    Tool {
+    OwnTool {
         name: &tool.name,
         description: &tool.description,
         input_schema: schema,
@@ -280,10 +422,18 @@ fn tool(tool: &wire::Tool) -> Tool<'_> {
     }
 }
 
-fn sent(message: &Message) -> Sent<'_> {
-    let mut content = Vec::new();
+fn messages<'a>(messages: &'a [Message], options: &Options) -> Vec<Sent<'a>> {
+    let sent = |(index, message)| sent(message, &messages[index + 1..], options);
 
-    for block in &message.content {
+    messages.iter().enumerate().map(sent).collect()
+}
+
+/// A message as the API takes it, given those `later` than it.
+fn sent<'a>(message: &'a Message, later: &[Message], options: &Options) -> Sent<'a> {
+    let mut content = Vec::new();
+    let mut blocks = message.content.iter().peekable();
+
+    while let Some(block) = blocks.next() {
         match block {
             // The images a person gave go before their words, as the API
             // advises.
@@ -311,6 +461,21 @@ fn sent(message: &Message) -> Sent<'_> {
                     .collect(),
                 is_error: *is_error,
             }),
+
+            Block::Opaque { data } if data["type"] == CITED => {
+                let cited = data["blocks"].as_array().into_iter().flatten();
+
+                content.extend(cited.filter_map(Value::as_object).cloned().map(Part::Kept));
+
+                // The same text, as it is read.
+                blocks.next_if(|block| matches!(block, Block::Text { .. }));
+            }
+
+            Block::Opaque { data } if data["type"] == SERVED => {
+                if goes_back(data, message, later, options) {
+                    content.extend(kept(data));
+                }
+            }
 
             Block::Opaque { data } => content.extend(kept(data)),
         }
@@ -346,9 +511,38 @@ fn object(args: &RawValue) -> Cow<'_, RawValue> {
     Cow::Owned(RawValue::from_string("{}".to_string()).unwrap_or_default())
 }
 
-/// What an opaque block holds, as the API gave it: reasoning, or the mark
-/// of another model. What another provider left there is not for this one to
-/// read.
+/// Whether the `call` of a tool the API runs goes back to it. One in
+/// `message` that has its result does. The API runs one that has none as it
+/// goes on with the answer, once it has the results of the calls the model
+/// made along with it. It refuses the request when the person said something
+/// by then, or the tool is not there any more, and the call is left out.
+fn goes_back(call: &Value, message: &Message, later: &[Message], options: &Options) -> bool {
+    let is_result = |block: &Block| matches!(block, Block::Opaque { data } if data["tool_use_id"] == call["id"]);
+
+    let has_result = [message]
+        .into_iter()
+        .chain(later)
+        .flat_map(|message| &message.content)
+        .any(is_result);
+
+    let is_next = match later {
+        [] => true,
+        [results] => results
+            .content
+            .iter()
+            .all(|block| matches!(block, Block::ToolResult { .. })),
+        _ => false,
+    };
+
+    let is_offered = (call["name"] == WEB_SEARCH && options.web_search)
+        || (call["name"] == WEB_FETCH && options.web_fetch);
+
+    has_result || (is_next && is_offered)
+}
+
+/// What an opaque block holds, as the API gave it: reasoning, the mark of
+/// another model, or a tool the API ran and what it found. What another
+/// provider left there is not for this one to read.
 fn kept(data: &Value) -> Option<Part<'static>> {
     let mut block = data.as_object()?.clone();
 
@@ -361,7 +555,7 @@ fn kept(data: &Value) -> Option<Part<'static>> {
                 .or_insert_with(|| Value::from(String::new()));
         }
 
-        "redacted_thinking" | FALLBACK => {}
+        "redacted_thinking" | FALLBACK | SERVED | SEARCHED | FETCHED => {}
         _ => return None,
     }
 

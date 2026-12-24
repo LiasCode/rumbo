@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use rumbo_core::{Block, Message, OnText, Stop, ToolDef};
+use rumbo_core::{Block, Message, Stop, ToolDef};
 use serde_json::Value;
 
 use crate::wire::{Complete, Usage};
@@ -64,16 +64,28 @@ pub trait Dialog: Send + Sync {
     async fn ask(&self, question: &str, secret: bool) -> Result<String, String>;
 }
 
+/// A piece of what a provider says while it works on a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece<'a> {
+    /// Of the answer or, from a function, something for the person.
+    Text(&'a str),
+    /// Of what the model thinks on the way to its answer, or of what is done
+    /// for it where it runs, such as a search. It is not in the answer.
+    Thought(&'a str),
+}
+
+/// What is told the pieces, as they come.
+pub type OnPiece<'a> = dyn FnMut(Piece<'_>) + Send + 'a;
+
 /// What turns a conversation into the model's next message. It is the only
 /// way the host reaches a model.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Asks for one message. `on_text` is told the text of the answer as it
-    /// is written, when the provider says it. Dropping the future stops the
-    /// request.
+    /// Asks for one message. `on_piece` is told what the provider says on
+    /// the way, when it does. Dropping the future stops the request.
     async fn complete(
         &self,
         params: CompleteParams<'_>,
-        on_text: &mut OnText<'_>,
+        on_piece: &mut OnPiece<'_>,
     ) -> Result<Completion, ProviderError>;
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rumbo_core::{Block, Message, Role, Stop};
 use rumbo_provider::{
-    CompleteParams, Diagnostics, Listing, Pool, Process, Provider, ProviderError, Usage,
+    CompleteParams, Diagnostics, Listing, Piece, Pool, Process, Provider, ProviderError, Usage,
 };
 use serde_json::{Value, json};
 
@@ -91,7 +91,7 @@ async fn ask(provider: &dyn Provider) -> Result<String, ProviderError> {
         options: None,
     };
 
-    let completion = provider.complete(params, &mut |_text: &str| {}).await?;
+    let completion = provider.complete(params, &mut |_: Piece<'_>| {}).await?;
 
     assert_eq!(completion.stop, Stop::End);
 
@@ -102,6 +102,7 @@ async fn ask(provider: &dyn Provider) -> Result<String, ProviderError> {
             output: 1,
             cache_read: 3,
             cache_write: 0,
+            context: None,
         }
     );
 

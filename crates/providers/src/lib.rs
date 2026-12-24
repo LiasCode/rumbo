@@ -8,6 +8,7 @@ mod chatgpt;
 mod config;
 mod openai;
 mod server;
+mod web;
 
 use std::io;
 use std::path::PathBuf;

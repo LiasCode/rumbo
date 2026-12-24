@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use rumbo_core::{Block, Model, ModelError, OnText, Request, Response};
 use serde_json::Value;
 
-use crate::provider::{CompleteParams, Provider, ProviderError};
+use crate::provider::{CompleteParams, Piece, Provider, ProviderError};
 use crate::wire::Usage;
 
 /// The pauses before each retry of a request that failed for a passing
@@ -20,6 +20,9 @@ pub const RETRY_WAITS: [Duration; 4] = [
 /// What happens to the requests of a run that the loop does not know of.
 #[derive(Debug, Clone, Copy)]
 pub enum Report<'a> {
+    /// A piece of what the model thinks on the way to its answer, for a
+    /// person to follow. It is not in the conversation.
+    Thought(&'a str),
     /// A request was answered: what it cost, how large the model's context
     /// is when the provider says, and how long the provider took, without
     /// the attempts that failed.
@@ -41,7 +44,7 @@ impl Report<'_> {
     /// that no answer says.
     pub fn notice(&self) -> Option<String> {
         match self {
-            Report::Answered { .. } => None,
+            Report::Thought(_) | Report::Answered { .. } => None,
             Report::Retrying { error, wait } => Some(format!(
                 "request failed ({error}); retrying in {} s",
                 wait.as_secs()
@@ -93,12 +96,16 @@ impl Model for ProviderModel {
         loop {
             let started = Instant::now();
 
-            let mut written = |text: &str| {
-                streamed = true;
-                on_text(text);
+            let mut said = |piece: Piece<'_>| match piece {
+                Piece::Text(text) => {
+                    streamed = true;
+                    on_text(text);
+                }
+
+                Piece::Thought(text) => self.listener.report(Report::Thought(text)),
             };
 
-            let error = match self.provider.complete(params, &mut written).await {
+            let error = match self.provider.complete(params, &mut said).await {
                 Ok(completion) => {
                     // Telling the text as it is written is optional for a
                     // provider. Without it the text is told here, so it

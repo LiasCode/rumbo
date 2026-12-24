@@ -58,6 +58,7 @@ where
         status,
         interrupts,
         mid_line: false,
+        mid_thought: false,
         announced: false,
     };
 
@@ -97,6 +98,9 @@ struct Plain<R, W, O, S> {
     interrupts: mpsc::Receiver<()>,
     /// Whether the last text written did not end its line.
     mid_line: bool,
+    /// Whether the last status written did not, as when what the model
+    /// thinks is cut.
+    mid_thought: bool,
     /// Whether the id of the session has been shown.
     announced: bool,
 }
@@ -213,9 +217,17 @@ where
     async fn show(&mut self, event: &Event) -> Result<(), Error> {
         match event.kind.as_str() {
             wire::EVENT_TEXT => {
+                self.end_thought().await?;
                 self.out.write_all(event.text.as_bytes()).await?;
                 self.out.flush().await?;
                 self.mid_line = !event.text.ends_with('\n');
+            }
+
+            wire::EVENT_THOUGHT => {
+                self.end_line().await?;
+                self.status.write_all(event.text.as_bytes()).await?;
+                self.status.flush().await?;
+                self.mid_thought = !event.text.ends_with('\n');
             }
 
             wire::EVENT_CONTEXT => {
@@ -248,14 +260,32 @@ where
         Ok(())
     }
 
-    /// Writes a line of status, after ending the line the model's text
-    /// was left in.
-    async fn line(&mut self, text: &str) -> Result<(), Error> {
+    /// Ends the line the model's text was left in.
+    async fn end_line(&mut self) -> Result<(), Error> {
         if self.mid_line {
             self.out.write_all(b"\n").await?;
             self.out.flush().await?;
             self.mid_line = false;
         }
+
+        Ok(())
+    }
+
+    /// Ends the line what it thinks was left in.
+    async fn end_thought(&mut self) -> Result<(), Error> {
+        if self.mid_thought {
+            self.status.write_all(b"\n").await?;
+            self.status.flush().await?;
+            self.mid_thought = false;
+        }
+
+        Ok(())
+    }
+
+    /// Writes a line of status, after ending the one before.
+    async fn line(&mut self, text: &str) -> Result<(), Error> {
+        self.end_line().await?;
+        self.end_thought().await?;
 
         self.status
             .write_all(format!("{text}\n").as_bytes())
